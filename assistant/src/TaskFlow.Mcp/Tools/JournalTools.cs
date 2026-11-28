@@ -17,7 +17,8 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
     [McpServerTool(Name = "get_journal")]
     [Description(
         "Shows the daily journal for a date: summary, the tasks planned for that day, log entries and notes. Defaults to today. "
-        + "Creates the day's journal entry if it does not exist yet (the journal always has one entry per day), so calling it for today is safe. Use it to start planning a day. "
+        + "For today it starts the day (creates the journal entry if missing) and moves unfinished tasks from earlier days into it, on every call; for any other date it only reads and creates nothing. "
+        + "The result reports when a day was started and which tasks moved. Use it to start planning a day. "
         + "Lists the day's rows. A parent with an open subtask row that day appears as a 'Context' line and is not counted as a planned task; a subtask whose parent is not planned that day appears under a context line built from the parent's title. "
         + "Subtasks that are not planned that day are not shown; use list_tasks to find them.")]
     public Task<string> GetJournal(
@@ -28,9 +29,25 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
         {
             var (today, offset) = InputParsing.LocalNow(time);
             var day = InputParsing.ParseDateOrToday(date, today, "date");
-            var entry = await JournalResolver.EnsureAsync(api, day, offset, ct);
+            JournalEntryDto entry;
+            JournalDayDto? started = null;
+            if (day == today)
+            {
+                started = await JournalResolver.StartAsync(api, day, offset, ct);
+                entry = started.Entry;
+            }
+            else
+            {
+                var found = await JournalResolver.ReadAsync(api, day, offset, ct);
+                if (found is null)
+                {
+                    return $"There is no entry for {day:yyyy-MM-dd}. Nothing was created. Use add_log_entry, update_journal or set_journal_todos to start that day.";
+                }
 
-            var todosTask = api.GetJournalTodosAsync(entry.Id, ct);
+                entry = found;
+            }
+
+            var todosTask = api.GetJournalTodosAsync(entry.Id, offset, ct);
             var notesTask = api.GetJournalNotesAsync(entry.Id, ct);
             var allTasksTask = LoadAllTasksAsync(ct);
             await Task.WhenAll(todosTask, notesTask, allTasksTask);
@@ -49,6 +66,12 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
                 {
                     tasksById.TryAdd(t.Id, t);
                 }
+            }
+
+            var startReport = started is null ? null : JournalDayReport.Build(started, day, tasksById?.ToDictionary(p => p.Key, p => p.Value.Title));
+            if (startReport is not null)
+            {
+                sb.AppendLine(startReport);
             }
 
             var rows = Formatting.OrderByUrgency(await todosTask).ToList();
@@ -154,7 +177,8 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
     [McpServerTool(Name = "set_journal_todos")]
     [Description(
         "Plans a day: adds existing tasks to a day's journal and/or removes them. Use after the user confirms what to focus on. "
-        + "Tasks are linked, not copied, and the API rejects planning onto a past day. "
+        + "Tasks are linked, not copied. Adding creates the day's entry if needed, and for today also moves unfinished tasks from earlier days into it. "
+        + "Planning onto a past day is not allowed: the tool refuses before any change. Removing tasks from a past day is still allowed. "
         + "A task with open subtasks cannot be planned (Blocked counts as open): plan its subtasks instead. A completed task cannot be planned onto a different day.")]
     public Task<string> SetJournalTodos(
         [Description("Task ids to plan for the day.")] IReadOnlyList<int>? add = null,
@@ -172,13 +196,29 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
 
             var (today, offset) = InputParsing.LocalNow(time);
             var day = InputParsing.ParseDateOrToday(date, today, "date");
-            var entry = toAdd.Count > 0
-                ? await JournalResolver.EnsureAsync(api, day, offset, ct)
-                : await JournalResolver.FindAsync(api, day, ct)
+            if (toAdd.Count > 0 && day < today)
+            {
+                throw ToolGuard.Invalid(
+                    $"Cannot plan tasks onto {day:yyyy-MM-dd}: planning onto a past day is not allowed. "
+                    + $"Removing tasks from a past day still works (pass only 'remove'). {ToolGuard.NothingSaved}");
+            }
+
+            JournalEntryDto entry;
+            JournalDayDto? started = null;
+            if (toAdd.Count > 0)
+            {
+                started = await JournalResolver.StartAsync(api, day, offset, ct);
+                entry = started.Entry;
+            }
+            else
+            {
+                entry = await JournalResolver.ReadAsync(api, day, offset, ct)
                     ?? throw ToolGuard.Invalid($"There is no journal entry for {day:yyyy-MM-dd}, so nothing can be removed.");
+            }
 
             var titles = (await api.GetTasksAsync(ct)).ToDictionary(t => t.Id, t => t.Title);
             string Label(int id) => titles.TryGetValue(id, out var title) ? $"#{id} {title}" : $"#{id}";
+            var startReport = started is null ? null : JournalDayReport.Build(started, day, titles);
 
             var results = new List<string>();
             var succeeded = 0;
@@ -217,11 +257,12 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
             }
 
             var report = $"Journal {day:yyyy-MM-dd}:\n" + string.Join("\n", results);
+            report = JournalDayReport.WithReport(report, startReport);
             return succeeded == 0 ? throw new McpException(report) : report;
         });
 
     [McpServerTool(Name = "add_log_entry")]
-    [Description("Adds a timestamped log line to a day's journal (what happened, progress, blockers), optionally linked to a task. Defaults to today and creates the day's entry if needed. Max 2000 characters. To record that a task is waiting on someone, use update_task status=blocked instead.")]
+    [Description("Adds a timestamped log line to a day's journal (what happened, progress, blockers), optionally linked to a task. Defaults to today and creates the day's entry if needed; for today it also moves unfinished tasks from earlier days into it. Max 2000 characters. To record that a task is waiting on someone, use update_task status=blocked instead.")]
     public Task<string> AddLogEntry(
         [Description("What to log (max 2000 characters).")] string content,
         [Description("Task id to link this log line to, if it is about a specific task.")] int? taskId = null,
@@ -236,17 +277,27 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
 
             var (today, offset) = InputParsing.LocalNow(time);
             var day = InputParsing.ParseDateOrToday(date, today, "date");
-            var entry = await JournalResolver.EnsureAsync(api, day, offset, ct);
-            var log = await api.AddLogEntryAsync(entry.Id, content.Trim(), taskId, ct);
+            var started = await JournalResolver.StartAsync(api, day, offset, ct);
+            var startReport = JournalDayReport.Build(started, day);
+            LogEntryDto log;
+            try
+            {
+                log = await api.AddLogEntryAsync(started.Entry.Id, content.Trim(), taskId, ct);
+            }
+            catch (TaskFlowApiException ex) when (startReport is not null)
+            {
+                throw new McpException(JournalDayReport.WithReport(ToolGuard.WithGuidance(ex), startReport), ex);
+            }
 
-            return $"Logged on {day:yyyy-MM-dd}{(log.TaskItemId is { } id ? $" (linked to task #{id}{(log.LinkedTaskTitle is null ? string.Empty : $" {log.LinkedTaskTitle}")})" : string.Empty)}: {Formatting.Preview(log.Content, 200)}";
+            var logged = $"Logged on {day:yyyy-MM-dd}{(log.TaskItemId is { } id ? $" (linked to task #{id}{(log.LinkedTaskTitle is null ? string.Empty : $" {log.LinkedTaskTitle}")})" : string.Empty)}: {Formatting.Preview(log.Content, 200)}";
+            return startReport is null ? logged : logged + "\n" + startReport;
         });
 
     [McpServerTool(Name = "update_journal")]
     [Description(
         "Updates a day's journal: changes its summary text and/or adds a note. Pass at least one of summary or note. "
         + "The summary REPLACES the whole existing summary unless append=true, which adds it after a blank line (no need to read the entry first). "
-        + "append=true is not idempotent: a retried call adds the text twice, so check with get_journal before retrying. Notes are always appended. Defaults to today.")]
+        + "append=true is not idempotent: a retried call adds the text twice, so check with get_journal before retrying. Notes are always appended. Defaults to today; for today it also moves unfinished tasks from earlier days into the day (creating the entry if needed).")]
     public Task<string> UpdateJournal(
         [Description("Summary text (max 10000 characters in total). Replaces the whole current summary unless append=true, then it is added after the current summary.")] string? summary = null,
         [Description("A note to append (max 2000 characters).")] string? note = null,
@@ -267,7 +318,9 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
 
             var (today, offset) = InputParsing.LocalNow(time);
             var day = InputParsing.ParseDateOrToday(date, today, "date");
-            var entry = await JournalResolver.EnsureAsync(api, day, offset, ct);
+            var started = await JournalResolver.StartAsync(api, day, offset, ct);
+            var entry = started.Entry;
+            var startReport = JournalDayReport.Build(started, day);
             var done = new List<string>();
             string? appended = null;
 
@@ -280,18 +333,23 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
                 {
                     updated = await ToolGuard.WriteAsync(api, ct, () => api.AppendJournalSummaryAsync(entry.Id, summary!.Trim(), ct), ToolGuard.JournalAppendTimeoutHint);
                 }
-                catch (ApiUnreachableException ex) when (!string.IsNullOrWhiteSpace(note))
+                catch (ApiUnreachableException ex) when (!string.IsNullOrWhiteSpace(note) || startReport is not null)
                 {
                     // A timed-out append also stops before the note, so say that too.
-                    throw new ApiUnreachableException($"{ex.Message}{NoteSkipped(note)}", ex);
+                    throw new ApiUnreachableException(JournalDayReport.WithReport($"{ex.Message}{NoteSkipped(note)}", startReport), ex);
                 }
                 catch (McpException ex) when (ex.InnerException is TaskFlowApiException { Status: HttpStatusCode.BadRequest })
                 {
-                    throw ToolGuard.Invalid($"{ex.Message}{NoteSkipped(note)} To rewrite the whole summary instead, pass append=false.");
+                    throw ToolGuard.Invalid(JournalDayReport.WithReport($"{ex.Message}{NoteSkipped(note)} To rewrite the whole summary instead, pass append=false.", startReport));
                 }
-                catch (McpException ex) when (ex.InnerException is TaskFlowApiException && !string.IsNullOrWhiteSpace(note))
+                catch (McpException ex) when (ex.InnerException is TaskFlowApiException && (!string.IsNullOrWhiteSpace(note) || startReport is not null))
                 {
-                    throw ToolGuard.Invalid($"{ex.Message}{NoteSkipped(note)}");
+                    throw ToolGuard.Invalid(JournalDayReport.WithReport($"{ex.Message}{NoteSkipped(note)}", startReport));
+                }
+                catch (TaskFlowApiException ex) when (startReport is not null)
+                {
+                    // A 5xx is not wrapped by WriteAsync; it still must not hide that tasks already moved.
+                    throw new McpException(JournalDayReport.WithReport($"{ToolGuard.WithGuidance(ex)}{NoteSkipped(note)}", startReport), ex);
                 }
 
                 appended = $"Appended to the journal summary for {day:yyyy-MM-dd} (now {updated.Summary?.Length ?? 0} of {MaxSummaryLength} characters).";
@@ -308,12 +366,10 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
                 done.Add("note added");
             }
 
-            if (appended is not null)
-            {
-                return done.Count == 0 ? appended : $"{appended} Note added.";
-            }
-
-            return $"Journal {day:yyyy-MM-dd}: {string.Join(", ", done)}.";
+            var result = appended is not null
+                ? (done.Count == 0 ? appended : $"{appended} Note added.")
+                : $"Journal {day:yyyy-MM-dd}: {string.Join(", ", done)}.";
+            return startReport is null ? result : result + "\n" + startReport;
         });
 
     private static string NoteSkipped(string? note) => string.IsNullOrWhiteSpace(note) ? string.Empty : " The note was skipped too.";

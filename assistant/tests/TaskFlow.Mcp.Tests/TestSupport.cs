@@ -280,6 +280,15 @@ internal static class Fixtures
         logEntries = logs ?? [],
     };
 
+    /// <summary>The POST by-date response: the entry plus whether the day was started and which tasks moved into it.</summary>
+    public static object Day(object entry, bool started = false, int[]? moved = null) => new
+    {
+        entry,
+        started,
+        movedCount = moved?.Length ?? 0,
+        movedTaskItemIds = moved ?? [],
+    };
+
     public static object Event(int taskId, string type, string utc, string? summary = null) => new
     {
         id = 1,

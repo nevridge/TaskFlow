@@ -10,6 +10,7 @@ using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Helpers;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -25,7 +26,7 @@ public class JournalEntriesControllerV1Tests
     {
         _controller = new JournalEntriesController(
             _repo.Object, _validator.Object, new CreateJournalEntryDtoValidator(), new CarryForwardRequestDtoValidator(),
-            new JournalDayQueryDtoValidator());
+            new JournalDayQueryDtoValidator(), new JournalDayService(_repo.Object));
         // Default: no todos for any requested entry (every requested entry has a key, as the real repository guarantees).
         _repo.Setup(r => r.GetTodoTaskItemIdsAsync(It.IsAny<IReadOnlyCollection<(int EntryId, DateOnly Date)>>(), It.IsAny<int?>()))
             .ReturnsAsync((IReadOnlyCollection<(int EntryId, DateOnly Date)> entries, int? _) =>
@@ -154,6 +155,7 @@ public class JournalEntriesControllerV1Tests
     {
         var date = UserDateHelper.GetUserToday(DateTime.UtcNow, 0);
         _repo.Setup(r => r.GetByDateAsync(date)).ReturnsAsync(new JournalEntry { Id = 4, Title = "t", Date = date });
+        _validator.Setup(v => v.ValidateAsync(It.IsAny<JournalEntry>(), default)).ReturnsAsync(new ValidationResult());
 
         var result = await _controller.Create(new CreateJournalEntryDto { Title = "t", Date = date, TimezoneOffsetMinutes = 0 });
 
@@ -429,6 +431,7 @@ public class JournalEntriesControllerV1Tests
         var date = new DateOnly(2026, 5, 10);
         _repo.Setup(r => r.GetByDateAsync(date))
             .ReturnsAsync(new JournalEntry { Id = 55, Title = "Existing", Date = date });
+        _validator.Setup(v => v.ValidateAsync(It.IsAny<JournalEntry>(), default)).ReturnsAsync(new ValidationResult());
 
         var result = await _controller.Create(new CreateJournalEntryDto { Title = "New", Date = date });
 
@@ -524,7 +527,7 @@ public class JournalEntriesControllerV1Tests
             entryValidator.Setup(v => v.ValidateAsync(It.IsAny<JournalEntry>(), default)).ReturnsAsync(new ValidationResult());
             Controller = new JournalEntriesController(
                 Repo, entryValidator.Object, new CreateJournalEntryDtoValidator(), new CarryForwardRequestDtoValidator(),
-                new JournalDayQueryDtoValidator());
+                new JournalDayQueryDtoValidator(), new JournalDayService(Repo));
             TodosController = new JournalTodosController(
                 Repo, new AddJournalTodoDtoValidator(), new JournalDayQueryDtoValidator());
         }

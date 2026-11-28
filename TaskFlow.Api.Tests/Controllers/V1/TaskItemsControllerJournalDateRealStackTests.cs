@@ -6,6 +6,7 @@ using TaskFlow.Api.Data;
 using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -79,7 +80,7 @@ public class TaskItemsControllerJournalDateRealStackTests
                 new Moq.Mock<IProjectRepository>().Object,
                 new CreateTaskItemDtoValidator(),
                 new UpdateTaskItemDtoValidator(),
-                new PatchTaskItemDtoValidator());
+                new PatchTaskItemDtoValidator(), new JournalDayService(Journal));
         }
 
         public TaskDbContext Context { get; }

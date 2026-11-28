@@ -8,6 +8,7 @@ using TaskFlow.Api.Data;
 using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -46,7 +47,7 @@ public class TaskItemsControllerParentStatusDerivedTests
             new Mock<IProjectRepository>().Object,
             _createValidator.Object,
             _updateValidator.Object,
-            _patchValidator.Object);
+            _patchValidator.Object, new JournalDayService(new Mock<IJournalEntryRepository>().Object));
     }
 
     private void SetupParent(Status status, params Status[] childStatuses)
@@ -290,7 +291,7 @@ public class TaskItemsControllerParentStatusDerivedTests
                 new Mock<IProjectRepository>().Object,
                 new CreateTaskItemDtoValidator(),
                 new UpdateTaskItemDtoValidator(),
-                new PatchTaskItemDtoValidator());
+                new PatchTaskItemDtoValidator(), new JournalDayService(new JournalEntryRepository(Context)));
         }
 
         public TaskDbContext Context { get; }

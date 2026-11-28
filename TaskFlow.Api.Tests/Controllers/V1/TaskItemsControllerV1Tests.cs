@@ -10,6 +10,7 @@ using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Helpers;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -49,7 +50,7 @@ public class TaskItemsControllerV1Tests
             _mockProjectRepo.Object,
             _mockCreateDtoValidator.Object,
             _mockUpdateDtoValidator.Object,
-            _mockPatchDtoValidator.Object);
+            _mockPatchDtoValidator.Object, new JournalDayService(_mockJournalRepo.Object));
     }
 
     [Fact]
@@ -546,7 +547,7 @@ public class TaskItemsControllerV1Tests
             _mockProjectRepo.Object,
             new CreateTaskItemDtoValidator(),
             new UpdateTaskItemDtoValidator(),
-            new PatchTaskItemDtoValidator());
+            new PatchTaskItemDtoValidator(), new JournalDayService(journalRepo));
         _mockValidator.Setup(v => v.ValidateAsync(It.IsAny<TaskItem>(), default)).ReturnsAsync(new ValidationResult());
 
         const int offset = 0;
@@ -589,7 +590,7 @@ public class TaskItemsControllerV1Tests
             _mockProjectRepo.Object,
             new CreateTaskItemDtoValidator(),
             new UpdateTaskItemDtoValidator(),
-            new PatchTaskItemDtoValidator());
+            new PatchTaskItemDtoValidator(), new JournalDayService(journalRepo));
         _mockValidator.Setup(v => v.ValidateAsync(It.IsAny<TaskItem>(), default)).ReturnsAsync(new ValidationResult());
 
         // Pick the offset that puts the user's local time at about noon, so a run can never straddle the
@@ -1689,7 +1690,8 @@ public class TaskItemsControllerV1Tests
         _mockProjectRepo.Object,
         new CreateTaskItemDtoValidator(),
         new UpdateTaskItemDtoValidator(),
-        new PatchTaskItemDtoValidator());
+        new PatchTaskItemDtoValidator(),
+        new JournalDayService(_mockJournalRepo.Object));
 
     private static void AssertOffsetBadRequest(IActionResult? actionResult)
         => TimezoneOffsetTestHelpers.AssertOffsetBadRequest(actionResult);

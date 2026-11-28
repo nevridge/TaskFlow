@@ -6,6 +6,7 @@ using TaskFlow.Api.Helpers;
 using TaskFlow.Api.Mappers;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 
 namespace TaskFlow.Api.Controllers.V1;
@@ -18,8 +19,10 @@ public class JournalEntriesController(
     IValidator<JournalEntry> validator,
     IValidator<CreateJournalEntryDto> createValidator,
     IValidator<CarryForwardRequestDto> carryForwardValidator,
-    IValidator<JournalDayQueryDto> queryValidator) : ControllerBase
+    IValidator<JournalDayQueryDto> queryValidator,
+    IJournalDayService journalDayService) : ControllerBase
 {
+    private readonly IJournalDayService _journalDayService = journalDayService;
     private readonly IValidator<JournalDayQueryDto> _queryValidator = queryValidator;
     private readonly IValidator<CreateJournalEntryDto> _createValidator = createValidator;
     private readonly IValidator<CarryForwardRequestDto> _carryForwardValidator = carryForwardValidator;
@@ -72,53 +75,94 @@ public class JournalEntriesController(
             return BadRequest(dtoValidation.Errors);
         }
 
-        var existingByDate = await _journalRepo.GetByDateAsync(dto.Date);
-        if (existingByDate is not null)
-        {
-            return Conflict(new
-            {
-                message = "A journal entry already exists for this date.",
-                existingEntry = await ToDtoAsync(existingByDate, dto.TimezoneOffsetMinutes)
-            });
-        }
-
-        var entry = new JournalEntry { Title = dto.Title, Summary = dto.Summary, Date = dto.Date };
-
-        var validation = await _validator.ValidateAsync(entry);
+        var validation = await _validator.ValidateAsync(
+            new JournalEntry { Title = dto.Title, Summary = dto.Summary, Date = dto.Date });
         if (!validation.IsValid)
         {
             return BadRequest(validation.Errors);
         }
 
-        try
+        var (entry, created) = await _journalDayService.GetOrCreateAsync(dto.Date, dto.Title, dto.Summary);
+        if (!created)
         {
-            var created = await _journalRepo.AddAsync(entry);
-            IReadOnlyList<int> moved = [];
-
-            // Carry-forward only when the entry is the user's today and an offset was supplied (no UTC fallback).
-            if (dto.TimezoneOffsetMinutes.HasValue
-                && dto.Date == UserDateHelper.GetUserToday(DateTime.UtcNow, dto.TimezoneOffsetMinutes))
-            {
-                moved = await _journalRepo.CarryForwardIncompleteTasksAsync(created.Id, dto.Date);
-
-                // Always re-read: a lost race returns empty but leaves the unsaved moves on the tracked entity.
-                created = await _journalRepo.GetByIdAsync(created.Id) ?? created;
-            }
-
-            var response = await ToDtoAsync(created, dto.TimezoneOffsetMinutes);
-            response.MovedCount = moved.Count;
-            response.MovedTaskItemIds = moved;
-            return CreatedAtRoute(GetRouteEntryName, new { version = ApiVersions.V1, id = created.Id }, response);
-        }
-        catch (DuplicateJournalDateException)
-        {
-            var existing = await _journalRepo.GetByDateAsync(dto.Date);
             return Conflict(new
             {
-                message = "A journal entry for this date was created by another request.",
-                existingEntry = existing is null ? null : await ToDtoAsync(existing, dto.TimezoneOffsetMinutes),
+                message = "A journal entry already exists for this date.",
+                existingEntry = await ToDtoAsync(entry, dto.TimezoneOffsetMinutes)
             });
         }
+
+        IReadOnlyList<int> moved = [];
+
+        // Carry-forward only when the entry is the user's today and an offset was supplied (no UTC fallback).
+        // The service carries and re-reads the entry.
+        if (dto.TimezoneOffsetMinutes.HasValue
+            && dto.Date == UserDateHelper.GetUserToday(DateTime.UtcNow, dto.TimezoneOffsetMinutes))
+        {
+            (entry, _, moved) = await _journalDayService.GetOrStartDayAsync(dto.Date, dto.TimezoneOffsetMinutes.Value);
+        }
+
+        var response = await ToDtoAsync(entry, dto.TimezoneOffsetMinutes);
+        response.MovedCount = moved.Count;
+        response.MovedTaskItemIds = moved;
+        return CreatedAtRoute(GetRouteEntryName, new { version = ApiVersions.V1, id = entry.Id }, response);
+    }
+
+    // GET: api/v1/JournalEntries/by-date/2026-05-04?timezoneOffsetMinutes=60
+    // Read only: never creates the day and never carries tasks.
+    [ProducesResponseType<JournalEntryResponseDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [HttpGet("by-date/{date}")]
+    public async Task<ActionResult<JournalEntryResponseDto>> GetByDate(DateOnly date, [FromQuery] JournalDayQueryDto query)
+    {
+        var queryValidation = await _queryValidator.ValidateAsync(query);
+        if (!queryValidation.IsValid)
+        {
+            return BadRequest(queryValidation.Errors);
+        }
+
+        var entry = await _journalRepo.GetByDateAsync(date);
+        if (entry is null)
+        {
+            return NotFound();
+        }
+
+        return Ok(await ToDtoAsync(entry, query.TimezoneOffsetMinutes));
+    }
+
+    // POST: api/v1/JournalEntries/by-date/2026-05-04
+    // Gets or starts the day. For the caller's today (from the required offset) incomplete tasks from earlier days
+    // carry forward on every call. 201 when this call created the entry, 200 when it already existed. Never 409.
+    [ProducesResponseType<JournalDayResponseDto>(StatusCodes.Status200OK)]
+    [ProducesResponseType<JournalDayResponseDto>(StatusCodes.Status201Created)]
+    [HttpPost("by-date/{date}")]
+    public async Task<ActionResult<JournalDayResponseDto>> StartByDate(
+        DateOnly date,
+        [FromBody] StartJournalDayDto? dto,
+        [FromServices] IValidator<StartJournalDayDto> startValidator)
+    {
+        dto ??= new StartJournalDayDto();
+
+        var validation = await startValidator.ValidateAsync(dto);
+        if (!validation.IsValid)
+        {
+            return BadRequest(validation.Errors);
+        }
+
+        var offset = dto.TimezoneOffsetMinutes!.Value;
+        var (entry, started, moved) = await _journalDayService.GetOrStartDayAsync(date, offset);
+
+        var response = new JournalDayResponseDto
+        {
+            Entry = await ToDtoAsync(entry, offset),
+            Started = started,
+            MovedCount = moved.Count,
+            MovedTaskItemIds = moved,
+        };
+
+        return started
+            ? CreatedAtRoute(GetRouteEntryName, new { version = ApiVersions.V1, id = entry.Id }, response)
+            : Ok(response);
     }
 
     // POST: api/v1/JournalEntries/5/carry-forward

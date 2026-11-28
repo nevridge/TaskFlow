@@ -9,6 +9,7 @@ using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Helpers;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -50,7 +51,7 @@ public class TaskItemsControllerPatchTests
             _mockProjectRepo.Object,
             _mockCreateDtoValidator.Object,
             _mockUpdateDtoValidator.Object,
-            _mockPatchDtoValidator.Object);
+            _mockPatchDtoValidator.Object, new JournalDayService(_mockJournalRepo.Object));
     }
 
     private sealed class RealStack : IDisposable
@@ -70,7 +71,7 @@ public class TaskItemsControllerPatchTests
                 new Mock<IProjectRepository>().Object,
                 new CreateTaskItemDtoValidator(),
                 new UpdateTaskItemDtoValidator(),
-                new PatchTaskItemDtoValidator());
+                new PatchTaskItemDtoValidator(), new JournalDayService(new JournalEntryRepository(Context)));
         }
 
         public TaskDbContext Context { get; }
@@ -733,7 +734,8 @@ public class TaskItemsControllerPatchTests
         _mockProjectRepo.Object,
         new CreateTaskItemDtoValidator(),
         new UpdateTaskItemDtoValidator(),
-        new PatchTaskItemDtoValidator());
+        new PatchTaskItemDtoValidator(),
+        new JournalDayService(_mockJournalRepo.Object));
 
     private static void AssertOffsetBadRequest(ActionResult<TaskItemResponseDto> result)
         => TimezoneOffsetTestHelpers.AssertOffsetBadRequest(result.Result);

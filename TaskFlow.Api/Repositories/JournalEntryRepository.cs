@@ -133,9 +133,10 @@ public class JournalEntryRepository(TaskDbContext context) : IJournalEntryReposi
             await _context.SaveChangesAsync();
             return movedIds;
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException ex) when (IsUniqueConstraintViolation(ex) || ex is DbUpdateConcurrencyException)
         {
             // Race condition: another request already carried these tasks forward; the whole save rolled back.
+            // Any other failure propagates instead of being reported as an empty move.
             return [];
         }
     }

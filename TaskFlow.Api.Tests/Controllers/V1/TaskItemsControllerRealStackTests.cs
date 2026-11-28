@@ -6,6 +6,7 @@ using TaskFlow.Api.Data;
 using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -41,7 +42,8 @@ public sealed class TaskItemsControllerRealStackTests : IDisposable
             new ProjectRepository(ctx),
             new CreateTaskItemDtoValidator(),
             new UpdateTaskItemDtoValidator(),
-            new PatchTaskItemDtoValidator());
+            new PatchTaskItemDtoValidator(),
+            new JournalDayService(new JournalEntryRepository(ctx)));
 
     [Fact]
     public async Task Update_TrackedLoad_PersistsChanges()

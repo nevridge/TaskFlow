@@ -363,7 +363,7 @@ Updates an existing task item, including status assignment and optional journal 
 - Planning a task already on another day moves it: the old link is removed, `moveCount` increases and a `ReassignedToJournalDay` event is recorded; `firstTaggedDate` is kept. The first assignment is not a move (`moveCount` stays 0).
 - Planning is allowed for any status, and `status` may change in the same request.
 - The field update and the planning are atomic: if planning fails nothing is saved.
-- Planning a parent does not plan its subtasks, and no carry-forward of other tasks happens (API-only clients planning for today do not trigger carry-forward).
+- Planning a parent does not plan its subtasks, and planning never carries other tasks forward, even when the day is today. An API-only client carries unfinished tasks into today by starting the day with `POST /api/v1/JournalEntries/by-date/{date}` (see "Get or Start a Journal Day by Date"); this also works when planning has already created today's entry.
 - The response is re-read from storage and shows the planned day in `currentJournalDate`.
 
 **Error Responses:**
@@ -524,7 +524,57 @@ The local day is the UTC `completedAt` shifted by `timezoneOffsetMinutes`. Viewi
 
 ### Journal Entries
 
-`GET /api/v1/JournalEntries` and `GET /api/v1/JournalEntries/{id}` accept the same optional `timezoneOffsetMinutes` query parameter (400 outside -720..840). `todoTaskItemIds` lists every task, subtasks included, that is a todo on the entry's day under the rule above, computed in one batched query. For the same day and offset it equals the ids of the rows returned by the todos endpoint. `POST` responses, and the `409` `existingEntry`, use the request's offset when it has one and UTC otherwise. `PUT /api/v1/JournalEntries/{id}` takes no offset, so its response attributes `todoTaskItemIds` to **UTC days** and can differ from `GET` near day boundaries (known limitation, tracked as #406).
+`GET /api/v1/JournalEntries`, `GET /api/v1/JournalEntries/{id}` and `GET /api/v1/JournalEntries/by-date/{date}` accept the same optional `timezoneOffsetMinutes` query parameter (400 outside -720..840). `todoTaskItemIds` lists every task, subtasks included, that is a todo on the entry's day under the rule above, computed in one batched query. For the same day and offset it equals the ids of the rows returned by the todos endpoint. `POST` responses, and the `409` `existingEntry`, use the request's offset when it has one and UTC otherwise. `PUT /api/v1/JournalEntries/{id}` takes no offset, so its response attributes `todoTaskItemIds` to **UTC days** and can differ from `GET` near day boundaries (known limitation, tracked as #406).
+
+### Get or Start a Journal Day by Date
+
+Two routes address a journal day by its date (`{date}` is `yyyy-MM-dd`). The API decides whether the entry is created and whether tasks carry forward, so a client does not list entries or handle a create race.
+
+#### Start a day
+
+**Endpoint:** `POST /api/v1/JournalEntries/by-date/{date}` with body `{ "timezoneOffsetMinutes": -300 }`
+
+**Parameters:**
+- `date` (path, ISO date, required)
+- `timezoneOffsetMinutes` (body, integer, required, -720 to 840) - the caller's UTC offset in minutes. It is the only source of the caller's today; there is no UTC fallback.
+
+Returns the entry for the date, creating it when it is missing with the title `Journal MM-dd-yyyy`. A past or future date is created too.
+
+**Response:** `201 Created` when this call created the entry (with a `Location` header for `GET /api/v1/JournalEntries/{id}`), `200 OK` when it already existed. Never `409`: when two calls start the same missing date at once, both succeed and exactly one gets `201`.
+
+```json
+{
+  "entry": { "id": 12, "date": "2026-05-20", "title": "Journal 05-20-2026", "todoTaskItemIds": [4, 7] },
+  "started": true,
+  "movedCount": 2,
+  "movedTaskItemIds": [4, 7]
+}
+```
+
+- `entry` - the journal entry, in the same shape as `GET /api/v1/JournalEntries/{id}` (abridged above). `todoTaskItemIds` is attributed with the request's offset. The entry's own `movedCount` and `movedTaskItemIds` are always `0` and `[]` here; read the top-level fields.
+- `started` - `true` when this call created the entry.
+- `movedCount`, `movedTaskItemIds` - the tasks this call carried forward into the day. `0` and `[]` when nothing moved.
+
+**Carry-forward rule:** when `date` is the caller's today (worked out from `timezoneOffsetMinutes`), every call moves each task that is not `Completed` and is linked to an earlier day into today, whether the entry was created or already existed (for example because planning created it the day before). `Blocked` tasks move and keep their blocked fields; `Completed` tasks stay. Each moved task gets a `ReassignedToJournalDay` event and its `moveCount` increases. A repeat call moves nothing (`movedCount` is `0`). For any other date no task is moved or changed.
+
+**Errors:** `400 Bad Request` when the body is missing or empty, or `timezoneOffsetMinutes` is missing, null or outside -720..840 (validation errors; a missing offset is not treated as `0`), or when `date` is not a valid date. Nothing is created.
+
+#### Read a day
+
+**Endpoint:** `GET /api/v1/JournalEntries/by-date/{date}?timezoneOffsetMinutes={minutes}`
+
+**Parameters:**
+- `date` (path, ISO date, required)
+- `timezoneOffsetMinutes` (query, integer, optional, -720 to 840) - used only to attribute `todoTaskItemIds`. Omitted means UTC.
+
+Read only: it never creates an entry and never moves a task.
+
+**Responses:**
+- `200 OK` - the entry, in the same shape as `GET /api/v1/JournalEntries/{id}` (not wrapped, and no `started`; its `movedCount` and `movedTaskItemIds` are always `0` and `[]`).
+- `400 Bad Request` - `date` is not a valid date, or the offset is outside -720..840.
+- `404 Not Found` - no entry exists for the date.
+
+`POST /api/v1/JournalEntries` and `POST /api/v1/JournalEntries/{id}/carry-forward` are unchanged; `POST /api/v1/JournalEntries` still returns `409` for a date that already has an entry.
 
 ### Add a Todo
 

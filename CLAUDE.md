@@ -16,7 +16,7 @@ The Claude work-assistant MCP server lives in `assistant/`, with its own solutio
 
 ## Safe Change Rules
 
-- **Journal carry-forward:** creating or switching to a journal entry must never move tasks. Incomplete tasks carry forward only into the user's own today, derived from the client's timezone offset with no UTC fallback.
+- **Journal carry-forward:** creating or opening a journal entry must never move tasks, except that starting the user's own today carries incomplete tasks forward into it, derived from the client's timezone offset with no UTC fallback.
 - **`docker-compose.yml` volume mappings:** do not modify without confirmation.
 - **Generated client:** never hand-edit `src/api/client/` (including `sdk.gen.ts`); run `npm run gen:api`. It regenerates only that folder, so hand-written modules such as `src/api/journal.ts` are updated by hand.
 - **Status and priority casing:** API responses are PascalCase (`'Completed'`), requests are camelCase; see `src/lib/task-status.ts`. Remove this line when #428 and #399 land.

@@ -20,7 +20,7 @@ public sealed class ProbeTests : IntegrationTestBase
     public async Task Journal_OnFreshDatabase_IsEmpty()
     {
         // Catches the journal read failing (or inventing entries) on an empty database.
-        Assert.Empty(await Client.GetJournalEntriesAsync(Ct));
+        Assert.Empty(await Client.GetJournalEntriesAsync(TestClock.OffsetMinutes, Ct));
     }
 
     [Fact]
@@ -31,7 +31,7 @@ public sealed class ProbeTests : IntegrationTestBase
         await UpdateTaskAsync(task, journalDate: TestClock.Today());
         var again = await UpdateTaskAsync(task, journalDate: TestClock.Today());
 
-        var entry = Assert.Single(await Client.GetJournalEntriesAsync(Ct));
+        var entry = Assert.Single(await Client.GetJournalEntriesAsync(TestClock.OffsetMinutes, Ct));
         Assert.Single(entry.TodoTaskItemIds, id => id == task.Id);
         Assert.Equal(entry.Id, again.CurrentJournalEntryId);
     }

@@ -57,7 +57,7 @@ public sealed class TaskFlowClientFlowTests : IntegrationTestBase
         Assert.Equal(today, planned.CurrentJournalDate);
         Assert.NotNull(planned.CurrentJournalEntryId);
 
-        var entry = Assert.Single(await Client.GetJournalEntriesAsync(Ct));
+        var entry = Assert.Single(await Client.GetJournalEntriesAsync(TestClock.OffsetMinutes, Ct));
         Assert.Equal(planned.CurrentJournalEntryId, entry.Id);
         Assert.Equal(today, entry.Date);
         Assert.Contains(task.Id, entry.TodoTaskItemIds);
@@ -72,7 +72,7 @@ public sealed class TaskFlowClientFlowTests : IntegrationTestBase
         var entry = await Client.CreateJournalEntryAsync(future, "Future day", TestClock.OffsetMinutes, Ct);
         await Client.AddJournalTodoAsync(entry.Id, task.Id, TestClock.OffsetMinutes, Ct);
 
-        var todos = await Client.GetJournalTodosAsync(entry.Id, Ct);
+        var todos = await Client.GetJournalTodosAsync(entry.Id, TestClock.OffsetMinutes, Ct);
         Assert.Equal(task.Id, Assert.Single(todos).Id);
         var reread = await Client.GetTaskAsync(task.Id, Ct);
         Assert.Equal(future, reread.CurrentJournalDate);
@@ -270,7 +270,7 @@ public sealed class TaskFlowClientFlowTests : IntegrationTestBase
 
         Assert.Equal("First part", first.Summary);
         Assert.Equal("First part\n\nSecond part", second.Summary);
-        var reread = Assert.Single(await Client.GetJournalEntriesAsync(Ct));
+        var reread = Assert.Single(await Client.GetJournalEntriesAsync(TestClock.OffsetMinutes, Ct));
         Assert.Equal("First part\n\nSecond part", reread.Summary);
     }
 

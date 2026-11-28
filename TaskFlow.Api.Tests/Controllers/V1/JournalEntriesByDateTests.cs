@@ -234,6 +234,27 @@ public sealed class JournalEntriesByDateTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task Post_TodoIdsInResponse_AreAttributedWithTheRequestOffset_NotUtc()
+    {
+        // Probe, AC 7: a task completed at 11:00 UTC the day before is on the local day at offset 840 (UTC+14), not on the UTC day.
+        const int offset = 840;
+        var today = TodayAt(offset);
+        var completedAt = DateTime.SpecifyKind(today.AddDays(-1).ToDateTime(new TimeOnly(11, 0)), DateTimeKind.Utc);
+        var taskId = await WithDbAsync(async db =>
+        {
+            var task = new TaskItem { Title = "done", Status = Status.Completed, CompletedAt = completedAt };
+            db.TaskItems.Add(task);
+            await db.SaveChangesAsync(Ct);
+            return task.Id;
+        });
+
+        using var response = await StartAsync(today, offset);
+        var body = await BodyAsync(response);
+
+        Assert.Contains(taskId, body.GetProperty("entry").GetProperty("todoTaskItemIds").EnumerateArray().Select(e => e.GetInt32()));
+    }
+
+    [Fact]
     public async Task ByIdRoute_StillResolvesBesideByDate()
     {
         using var started = await StartAsync(TodayAt(0).AddDays(2), 0);

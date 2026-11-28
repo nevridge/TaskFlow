@@ -34,13 +34,13 @@ public static class Scenario
             new UpdateTaskRequest(child.Title, child.Description, "todo", "high", child.DueDate, parent.Id, false, offset, null, today),
             ct);
 
-        var entry = (await client.GetJournalEntriesAsync(ct)).Single(e => e.Date == today);
+        var entry = (await client.GetJournalEntriesAsync(offset, ct)).Single(e => e.Date == today);
         var log = await client.AddLogEntryAsync(entry.Id, "Scenario log entry", child.Id, ct);
         var note = await client.AddJournalNoteAsync(entry.Id, "Scenario note", ct);
 
         // Read back after the writes so the nested log entries and todo ids are populated.
-        entry = (await client.GetJournalEntriesAsync(ct)).Single(e => e.Date == today);
-        var todos = await client.GetJournalTodosAsync(entry.Id, ct);
+        entry = (await client.GetJournalEntriesAsync(offset, ct)).Single(e => e.Date == today);
+        var todos = await client.GetJournalTodosAsync(entry.Id, offset, ct);
         var notes = await client.GetJournalNotesAsync(entry.Id, ct);
 
         // A parent's status follows its open subtasks, so block a standalone task instead.

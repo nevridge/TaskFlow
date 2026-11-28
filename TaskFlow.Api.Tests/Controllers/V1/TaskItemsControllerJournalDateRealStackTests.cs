@@ -217,6 +217,22 @@ public class TaskItemsControllerJournalDateRealStackTests
     }
 
     [Fact]
+    public async Task Patch_FutureDateWithMissingEntry_DoesNotCarryOtherOpenTasksIntoIt()
+    {
+        // AC 15 (#245 regression): the day is created through the shared service without carry.
+        using var stack = new Stack();
+        var (older, olderEntry) = await stack.SeedPlannedTaskAsync(Today.AddDays(-2));
+        var task = await stack.SeedTaskAsync();
+        var future = Today.AddDays(1);
+
+        OkDto(await stack.Controller.Patch(task.Id, new PatchTaskItemDto { JournalDate = future }));
+
+        var reloaded = await stack.ReloadAsync(older.Id);
+        Assert.Equal(olderEntry.Id, reloaded.CurrentJournalEntryId);
+        Assert.Equal(0, reloaded.MoveCount);
+    }
+
+    [Fact]
     public async Task Put_MovesTaskBetweenDays_RemovesOldLinkAndIncrementsMoveCount()
     {
         using var stack = new Stack();

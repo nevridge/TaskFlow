@@ -117,6 +117,26 @@ public sealed class JournalDayServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task GetOrStartDayAsync_Today_ReturnsTheReReadEntry_WhenCarryLostTheRace()
+    {
+        // AC 35: a lost carry race returns empty but leaves unsaved moves on the tracked entity, so the entry is re-read.
+        const int offset = 0;
+        var today = TodayAt(offset);
+        var stale = new JournalEntry { Id = 5, Title = "stale", Date = today };
+        var fresh = new JournalEntry { Id = 5, Title = "fresh", Date = today };
+        var repo = new Mock<IJournalEntryRepository>();
+        repo.Setup(r => r.GetByDateAsync(today)).ReturnsAsync(stale);
+        repo.Setup(r => r.CarryForwardIncompleteTasksAsync(5, today)).ReturnsAsync([]);
+        repo.Setup(r => r.GetByIdAsync(5)).ReturnsAsync(fresh);
+
+        var (entry, started, moved) = await new JournalDayService(repo.Object).GetOrStartDayAsync(today, offset);
+
+        Assert.Same(fresh, entry);
+        Assert.False(started);
+        Assert.Empty(moved);
+    }
+
+    [Fact]
     public async Task GetOrStartDayAsync_TodayFollowsTheOffset_AtTheDayBoundary()
     {
         // Offsets -720 and 840 are 26 hours apart, so their local dates differ by one day or two.

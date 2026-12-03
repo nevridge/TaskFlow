@@ -48,12 +48,20 @@ public sealed class JournalEntriesByDateTests : IAsyncDisposable
         return await action(scope.ServiceProvider.GetRequiredService<TaskDbContext>());
     }
 
+    private static readonly DateTime BlockedAtStamp = new(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
     private async Task<int> SeedOpenTaskOnAsync(DateOnly date, Status status = Status.Todo)
     {
         return await WithDbAsync(async db =>
         {
             var entry = new JournalEntry { Title = "old", Date = date, CreatedAt = DateTime.UtcNow };
             var task = new TaskItem { Title = "open", Status = status, CurrentJournalEntry = entry };
+            if (status == Status.Blocked)
+            {
+                task.BlockedReason = "waiting";
+                task.BlockedAt = BlockedAtStamp;
+                task.PreviousStatus = Status.InProgress;
+            }
             entry.Todos.Add(task);
             db.JournalEntries.Add(entry);
             await db.SaveChangesAsync(Ct);
@@ -108,6 +116,12 @@ public sealed class JournalEntriesByDateTests : IAsyncDisposable
         Assert.Equal(2, body.GetProperty("movedCount").GetInt32());
         Assert.Equal(moved, body.GetProperty("entry").GetProperty("todoTaskItemIds").EnumerateArray().Select(e => e.GetInt32()).Order());
         Assert.DoesNotContain(doneId, moved);
+
+        var blocked = await WithDbAsync(db => Task.FromResult(db.TaskItems.Single(t => t.Id == blockedId)));
+        Assert.Equal(Status.Blocked, blocked.Status);
+        Assert.Equal("waiting", blocked.BlockedReason);
+        Assert.Equal(BlockedAtStamp, blocked.BlockedAt);
+        Assert.Equal(Status.InProgress, blocked.PreviousStatus);
 
         using var again = await StartAsync(today, offset);
         Assert.Equal(0, (await BodyAsync(again)).GetProperty("movedCount").GetInt32());
@@ -231,6 +245,32 @@ public sealed class JournalEntriesByDateTests : IAsyncDisposable
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Empty(body.GetProperty("todoTaskItemIds").EnumerateArray());
         Assert.Equal(0, await WithDbAsync(db => Task.FromResult(db.TaskItems.Single(t => t.Id == taskId).MoveCount)));
+    }
+
+    [Fact]
+    public async Task Get_TodoIdsAreAttributedWithTheQueryOffset_NotUtc_AndNothingMoves()
+    {
+        // A task completed at 11:00 UTC the day before is on the local day at offset 840 (UTC+14), not on the UTC day.
+        const int offset = 840;
+        var today = TodayAt(offset);
+        var completedAt = DateTime.SpecifyKind(today.AddDays(-1).ToDateTime(new TimeOnly(11, 0)), DateTimeKind.Utc);
+        var taskId = await WithDbAsync(async db =>
+        {
+            db.JournalEntries.Add(new JournalEntry { Title = "t", Date = today, CreatedAt = DateTime.UtcNow });
+            db.TaskItems.Add(new TaskItem { Title = "done", Status = Status.Completed, CompletedAt = completedAt });
+            await db.SaveChangesAsync(Ct);
+            return db.TaskItems.Single().Id;
+        });
+        var openId = await SeedOpenTaskOnAsync(today.AddDays(-2));
+
+        using var response = await _client.GetAsync($"{Url(today)}?timezoneOffsetMinutes={offset}", Ct);
+        var body = await BodyAsync(response);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var ids = body.GetProperty("todoTaskItemIds").EnumerateArray().Select(e => e.GetInt32()).ToList();
+        Assert.Contains(taskId, ids);
+        Assert.DoesNotContain(openId, ids);
+        Assert.Equal(0, await WithDbAsync(db => Task.FromResult(db.TaskItems.Single(t => t.Id == openId).MoveCount)));
     }
 
     [Fact]

@@ -75,6 +75,17 @@ public class JournalEntriesController(
             return BadRequest(dtoValidation.Errors);
         }
 
+        // Existence is checked before entry validation, as before #610: an existing date is 409 even for an invalid entry.
+        var existingByDate = await _journalRepo.GetByDateAsync(dto.Date);
+        if (existingByDate is not null)
+        {
+            return Conflict(new
+            {
+                message = "A journal entry already exists for this date.",
+                existingEntry = await ToDtoAsync(existingByDate, dto.TimezoneOffsetMinutes)
+            });
+        }
+
         var validation = await _validator.ValidateAsync(
             new JournalEntry { Title = dto.Title, Summary = dto.Summary, Date = dto.Date });
         if (!validation.IsValid)
@@ -85,10 +96,11 @@ public class JournalEntriesController(
         var (entry, created) = await _journalDayService.GetOrCreateAsync(dto.Date, dto.Title, dto.Summary);
         if (!created)
         {
+            // The date was free at the check above, so another request created it since: a lost race.
             return Conflict(new
             {
-                message = "A journal entry already exists for this date.",
-                existingEntry = await ToDtoAsync(entry, dto.TimezoneOffsetMinutes)
+                message = "A journal entry for this date was created by another request.",
+                existingEntry = await ToDtoAsync(entry, dto.TimezoneOffsetMinutes),
             });
         }
 

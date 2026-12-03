@@ -16,9 +16,9 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
 
     [McpServerTool(Name = "get_journal")]
     [Description(
-        "Shows the daily journal for a date: summary, the tasks planned for that day, log entries and notes. Defaults to today. "
-        + "For today it starts the day (creates the journal entry if missing) and moves unfinished tasks from earlier days into it, on every call; for any other date it only reads and creates nothing. "
-        + "The result reports when a day was started and which tasks moved. Use it to start planning a day. "
+        "Shows the journal for a date; for today it also starts the day (creates the entry if missing) and moves unfinished tasks from earlier days into it, on every call. "
+        + "For any other date it only reads and creates nothing. The result reports when a day was started and which tasks moved. "
+        + "Shows the summary, the tasks planned for that day, log entries and notes. Defaults to today. Use it to start planning a day. "
         + "Lists the day's rows. A parent with an open subtask row that day appears as a 'Context' line and is not counted as a planned task; a subtask whose parent is not planned that day appears under a context line built from the parent's title. "
         + "Subtasks that are not planned that day are not shown; use list_tasks to find them.")]
     public Task<string> GetJournal(
@@ -200,7 +200,8 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
             {
                 throw ToolGuard.Invalid(
                     $"Cannot plan tasks onto {day:yyyy-MM-dd}: planning onto a past day is not allowed. "
-                    + $"Removing tasks from a past day still works (pass only 'remove'). {ToolGuard.NothingSaved}");
+                    + "Removing tasks from a past day still works (pass only 'remove'), and add_log_entry or update_journal can still write to a past day. "
+                    + ToolGuard.NothingSaved);
             }
 
             JournalEntryDto entry;

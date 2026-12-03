@@ -9,6 +9,7 @@ namespace TaskFlow.Mcp.Tools;
 internal static class JournalDayReport
 {
     private const int MaxNamedIds = 20;
+    private const int MaxTitleLength = 80;
 
     /// <summary>
     /// Null when the start changed nothing worth saying (the day existed and no task moved). <paramref name="titles"/> is
@@ -32,9 +33,20 @@ internal static class JournalDayReport
             }
             else
             {
-                var shown = ids.Take(MaxNamedIds).Select(id => titles is not null && titles.TryGetValue(id, out var title) ? $"#{id} {title}" : $"#{id}");
+                var idsOnly = false;
+                var shown = ids.Take(MaxNamedIds).Select(id =>
+                {
+                    if (titles is not null && titles.TryGetValue(id, out var title))
+                    {
+                        return $"#{id} {Formatting.Preview(title, MaxTitleLength)}";
+                    }
+
+                    idsOnly = true;
+                    return $"#{id}";
+                }).ToList();
                 var more = ids.Count > MaxNamedIds ? $" and {ids.Count - MaxNamedIds} more" : string.Empty;
-                parts.Add($"Moved {count} into this day from earlier days: {string.Join("; ", shown)}{more}.");
+                var hint = idsOnly || ids.Count > MaxNamedIds ? " Titles are available from list_tasks." : string.Empty;
+                parts.Add($"Moved {count} into this day from earlier days: {string.Join("; ", shown)}{more}.{hint}");
             }
         }
 

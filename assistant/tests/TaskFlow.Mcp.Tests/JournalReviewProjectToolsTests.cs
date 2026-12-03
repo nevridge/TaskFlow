@@ -292,7 +292,7 @@ public class JournalToolsTests
 
         var message = (await act.Should().ThrowAsync<McpException>()).Which.Message;
         message.Should().Contain("2026-10-08").And.Contain("planning onto a past day is not allowed")
-            .And.Contain("Removing tasks from a past day still works").And.Contain("Nothing was saved.");
+            .And.Contain("Removing tasks from a past day still works").And.Contain("add_log_entry").And.Contain("update_journal").And.Contain("Nothing was saved.");
         handler.Requests.Should().BeEmpty("the refusal comes before GetTasksAsync and before any journal call");
     }
 
@@ -372,6 +372,30 @@ public class JournalToolsTests
         var text = JournalDayReport.Build(day, Fixtures.Today)!;
 
         text.Should().Contain("Moved 23 unfinished tasks").And.Contain("#20").And.NotContain("#21").And.Contain("and 3 more");
+    }
+
+    [Fact]
+    public void JournalDayReport_TrimsLongTitles_ThroughPreview()
+    {
+        var day = JsonSerializer.Deserialize<JournalDayDto>(JsonSerializer.Serialize(Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [5]), TaskFlowApiClient.Json), TaskFlowApiClient.Json)!;
+        var title = new string('x', 300);
+
+        var text = JournalDayReport.Build(day, Fixtures.Today, new Dictionary<int, string> { [5] = title })!;
+
+        text.Should().Contain("#5 " + Formatting.Preview(title, 80)).And.NotContain(title).And.NotContain("list_tasks", "every title is shown");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_MovedTasksShownAsIdsOnly_SayTitlesComeFromListTasks_WithoutDownloadingTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3]))
+            .Post("JournalEntries/8/notes", new { id = 1, content = "A note", createdAt = "2026-10-09T16:30:00Z" });
+
+        var text = await Tools(handler).UpdateJournal(note: "A note");
+
+        text.Should().Contain("#3.").And.Contain("Titles are available from list_tasks.");
+        handler.Requests.Should().NotContain(r => r.Path.StartsWith("TaskItems", StringComparison.Ordinal));
     }
 
     [Fact]

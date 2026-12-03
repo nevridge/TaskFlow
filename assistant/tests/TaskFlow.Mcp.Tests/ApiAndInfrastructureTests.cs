@@ -946,6 +946,26 @@ public class ToolSurfaceTests
     }
 
     [Fact]
+    public void OtherJournalTools_StayWithoutReadOnly()
+    {
+        var byName = Tools().ToDictionary(t => t.Attribute.Name!, t => t.Attribute);
+
+        foreach (var name in new[] { "set_journal_todos", "add_log_entry", "update_journal" })
+        {
+            byName[name].ReadOnly.Should().BeFalse(name);
+        }
+    }
+
+    [Fact]
+    public void GetJournal_Description_LeadsWithTheSideEffect()
+    {
+        var description = Tools().Single(t => t.Attribute.Name == "get_journal").Method.GetCustomAttribute<DescriptionAttribute>()!.Description;
+
+        var firstSentence = description[..description.IndexOf(". ", StringComparison.Ordinal)];
+        firstSentence.Should().Contain("starts the day").And.Contain("moves unfinished tasks");
+    }
+
+    [Fact]
     public void SaveArea_RequiresOnlyTheName()
     {
         var method = Tools().Single(t => t.Attribute.Name == "save_area").Method;

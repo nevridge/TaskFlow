@@ -447,6 +447,44 @@ public class JournalToolsTests
     }
 
     [Fact]
+    public async Task AddLogEntry_WhenTheLogTimesOutAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Fail(HttpMethod.Post, "JournalEntries/8/logs", new TaskCanceledException());
+
+        var act = () => Tools(handler).AddLogEntry("x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("did not respond in time").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
+    public async Task SetJournalTodos_WhenTheTaskListFailsAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [9]))
+            .Fail(HttpMethod.Get, "TaskItems", new HttpRequestException("connection refused"));
+
+        var act = () => Tools(handler).SetJournalTodos(add: [9]);
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Cannot reach the TaskFlow API").And.Contain("Moved 1 unfinished task").And.Contain("#9");
+    }
+
+    [Fact]
+    public async Task GetJournal_WhenTheTodosFailAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Fail(HttpMethod.Get, "JournalEntries/8/todos", new TaskCanceledException())
+            .Get("JournalEntries/8/notes", Array.Empty<object>())
+            .Get("TaskItems", Array.Empty<object>());
+
+        var act = () => Tools(handler).GetJournal();
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("did not respond in time").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
     public async Task SetJournalTodos_WhenEveryAddFails_ThrowsWithTheMovedTasksIncluded()
     {
         var handler = new StubHandler()

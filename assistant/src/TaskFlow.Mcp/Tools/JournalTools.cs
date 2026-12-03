@@ -50,7 +50,11 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
             var todosTask = api.GetJournalTodosAsync(entry.Id, offset, ct);
             var notesTask = api.GetJournalNotesAsync(entry.Id, ct);
             var allTasksTask = LoadAllTasksAsync(ct);
-            await Task.WhenAll(todosTask, notesTask, allTasksTask);
+            await AfterStartAsync(started is null ? null : JournalDayReport.Build(started, day), ct, async () =>
+            {
+                await Task.WhenAll(todosTask, notesTask, allTasksTask);
+                return true;
+            });
 
             var detailed = Formatting.IsDetailed(responseFormat);
             var sb = new StringBuilder();
@@ -217,7 +221,8 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
                     ?? throw ToolGuard.Invalid($"There is no journal entry for {day:yyyy-MM-dd}, so nothing can be removed.");
             }
 
-            var titles = (await api.GetTasksAsync(ct)).ToDictionary(t => t.Id, t => t.Title);
+            var titles = (await AfterStartAsync(started is null ? null : JournalDayReport.Build(started, day), ct, () => api.GetTasksAsync(ct)))
+                .ToDictionary(t => t.Id, t => t.Title);
             string Label(int id) => titles.TryGetValue(id, out var title) ? $"#{id} {title}" : $"#{id}";
             var startReport = started is null ? null : JournalDayReport.Build(started, day, titles);
 
@@ -280,15 +285,7 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
             var day = InputParsing.ParseDateOrToday(date, today, "date");
             var started = await JournalResolver.StartAsync(api, day, offset, ct);
             var startReport = JournalDayReport.Build(started, day);
-            LogEntryDto log;
-            try
-            {
-                log = await api.AddLogEntryAsync(started.Entry.Id, content.Trim(), taskId, ct);
-            }
-            catch (TaskFlowApiException ex) when (startReport is not null)
-            {
-                throw new McpException(JournalDayReport.WithReport(ToolGuard.WithGuidance(ex), startReport), ex);
-            }
+            var log = await AfterStartAsync(startReport, ct, () => api.AddLogEntryAsync(started.Entry.Id, content.Trim(), taskId, ct));
 
             var logged = $"Logged on {day:yyyy-MM-dd}{(log.TaskItemId is { } id ? $" (linked to task #{id}{(log.LinkedTaskTitle is null ? string.Empty : $" {log.LinkedTaskTitle}")})" : string.Empty)}: {Formatting.Preview(log.Content, 200)}";
             return startReport is null ? logged : logged + "\n" + startReport;
@@ -357,30 +354,13 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
             }
             else if (summary is not null)
             {
-                try
-                {
-                    await api.UpdateJournalEntryAsync(entry.Id, entry.Title, summary, ct);
-                }
-                catch (TaskFlowApiException ex) when (startReport is not null)
-                {
-                    // The day was already started, so a refused replace must not hide that tasks moved.
-                    throw new McpException(JournalDayReport.WithReport(ToolGuard.WithGuidance(ex), startReport), ex);
-                }
-
+                await AfterStartAsync(startReport, ct, () => api.UpdateJournalEntryAsync(entry.Id, entry.Title, summary, ct));
                 done.Add("summary replaced");
             }
 
             if (!string.IsNullOrWhiteSpace(note))
             {
-                try
-                {
-                    await api.AddJournalNoteAsync(entry.Id, note.Trim(), ct);
-                }
-                catch (TaskFlowApiException ex) when (startReport is not null)
-                {
-                    throw new McpException(JournalDayReport.WithReport(ToolGuard.WithGuidance(ex), startReport), ex);
-                }
-
+                await AfterStartAsync(startReport, ct, () => api.AddJournalNoteAsync(entry.Id, note.Trim(), ct));
                 done.Add("note added");
             }
 
@@ -389,6 +369,22 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
                 : $"Journal {day:yyyy-MM-dd}: {string.Join(", ", done)}.";
             return startReport is null ? result : result + "\n" + startReport;
         });
+
+    /// <summary>
+    /// Runs an API call that follows a successful start. The start already moved tasks, so a refusal, a timeout or an
+    /// unreachable API here must not hide that: the start report is added to the failure message.
+    /// </summary>
+    private async Task<T> AfterStartAsync<T>(string? startReport, CancellationToken ct, Func<Task<T>> call)
+    {
+        try
+        {
+            return await call();
+        }
+        catch (Exception ex) when (startReport is not null && ToolGuard.FailureMessage(api, ct, ex) is { } message)
+        {
+            throw new McpException(JournalDayReport.WithReport(message, startReport), ex);
+        }
+    }
 
     private static string NoteSkipped(string? note) => string.IsNullOrWhiteSpace(note) ? string.Empty : " The note was skipped too.";
 

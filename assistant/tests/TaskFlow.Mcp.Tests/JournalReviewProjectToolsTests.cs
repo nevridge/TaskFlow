@@ -423,6 +423,30 @@ public class JournalToolsTests
     }
 
     [Fact]
+    public async Task UpdateJournal_WhenTheSummaryReplaceFailsAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Put("JournalEntries/8", new { message = "Summary is too long." }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).UpdateJournal(summary: "x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Summary is too long.").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_WhenTheNoteFailsAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Post("JournalEntries/8/notes", new { message = "Note is too long." }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).UpdateJournal(note: "x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Note is too long.").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
     public async Task SetJournalTodos_WhenEveryAddFails_ThrowsWithTheMovedTasksIncluded()
     {
         var handler = new StubHandler()

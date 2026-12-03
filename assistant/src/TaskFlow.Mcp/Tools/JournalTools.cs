@@ -357,13 +357,30 @@ public sealed class JournalTools(TaskFlowApiClient api, TimeProvider time)
             }
             else if (summary is not null)
             {
-                await api.UpdateJournalEntryAsync(entry.Id, entry.Title, summary, ct);
+                try
+                {
+                    await api.UpdateJournalEntryAsync(entry.Id, entry.Title, summary, ct);
+                }
+                catch (TaskFlowApiException ex) when (startReport is not null)
+                {
+                    // The day was already started, so a refused replace must not hide that tasks moved.
+                    throw new McpException(JournalDayReport.WithReport(ToolGuard.WithGuidance(ex), startReport), ex);
+                }
+
                 done.Add("summary replaced");
             }
 
             if (!string.IsNullOrWhiteSpace(note))
             {
-                await api.AddJournalNoteAsync(entry.Id, note.Trim(), ct);
+                try
+                {
+                    await api.AddJournalNoteAsync(entry.Id, note.Trim(), ct);
+                }
+                catch (TaskFlowApiException ex) when (startReport is not null)
+                {
+                    throw new McpException(JournalDayReport.WithReport(ToolGuard.WithGuidance(ex), startReport), ex);
+                }
+
                 done.Add("note added");
             }
 

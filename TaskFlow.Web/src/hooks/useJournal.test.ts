@@ -297,6 +297,24 @@ describe('useEnsureJournalEntry on other dates', () => {
     expect(queryClient.getQueryData(journalKeys.byDate(YESTERDAY))).toEqual(mkEntry(4, YESTERDAY))
   })
 
+  it('starts a viewed future day once when the local date reaches it, with the offset at that moment', async () => {
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(noEntry())
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(9, TOMORROW))
+    const { wrapper } = setupClient()
+    const { result, rerender } = renderDay(wrapper, TOMORROW)
+    await waitFor(() => expect(result.current.isMissing).toBe(true))
+    expect(journalApi.startJournalDay).not.toHaveBeenCalled()
+
+    vi.setSystemTime(new Date(2026, 5, 11, 0, 5, 0))
+    vi.mocked(Date.prototype.getTimezoneOffset).mockReturnValue(240)
+    rerender({ d: TOMORROW })
+    await waitFor(() => expect(result.current.entry?.id).toBe(9))
+    rerender({ d: TOMORROW })
+    await settle()
+    expect(journalApi.startJournalDay).toHaveBeenCalledTimes(1)
+    expect(journalApi.startJournalDay).toHaveBeenCalledWith(TOMORROW, -240)
+  })
+
   it('never shows another date\'s entry or error after a switch while requests are in flight', async () => {
     const post = deferred()
     const read = deferred()
@@ -339,6 +357,7 @@ describe('first write on a day with no entry', () => {
 
     await act(async () => { post.resolve(started(21, TOMORROW)) })
     await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(journalApi.startJournalDay).toHaveBeenCalledWith(TOMORROW, -300)
     expect(journalApi.createLogEntry).toHaveBeenCalledWith(21, 'first', 4)
     // The write supplies the entry's appearance: nothing is cached from the POST response itself.
     expect(queryClient.getQueryData(journalKeys.byDate(TOMORROW))).toBeNull()
@@ -361,6 +380,7 @@ describe('first write on a day with no entry', () => {
     })
     const { result } = renderHook(() => useCreateJournalNoteMutation(undefined, TOMORROW), { wrapper })
     await act(async () => { await result.current.mutateAsync('x') })
+    expect(journalApi.startJournalDay).toHaveBeenCalledWith(TOMORROW, -300)
     expect(journalApi.createJournalNote).toHaveBeenCalledWith(21, 'x')
     expect(notesAtRefresh).toEqual([1])
     expect(queryClient.getQueryState(journalKeys.byDate(TOMORROW))?.isInvalidated).toBe(true)

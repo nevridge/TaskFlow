@@ -385,12 +385,22 @@ describe('first write on a day with no entry', () => {
   it.each([
     ['log', () => useAddLogEntryMutation(undefined, TOMORROW), { content: 'x' }, 'createLogEntry'],
     ['note', () => useCreateJournalNoteMutation(undefined, TOMORROW), 'x', 'createJournalNote'],
-  ] as const)('sends no %s when starting the day fails', async (_name, useHook, vars, write) => {
+  ] as const)('sends no %s when starting the day fails, and the day itself reports no error', async (_name, useHook, vars, write) => {
     vi.mocked(journalApi.startJournalDay).mockRejectedValue(new Error('boom'))
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(noEntry())
     const { wrapper } = setupClient()
-    const { result } = renderHook(() => useHook() as { mutate: (v: never) => void; isError: boolean }, { wrapper })
-    act(() => result.current.mutate(vars as never))
-    await waitFor(() => expect(result.current.isError).toBe(true))
+    const { result } = renderHook(
+      () => ({ day: useEnsureJournalEntry(TOMORROW), add: useHook() as { mutate: (v: never) => void; isError: boolean } }),
+      { wrapper },
+    )
+    await waitFor(() => expect(result.current.day.isMissing).toBe(true))
+    act(() => result.current.add.mutate(vars as never))
+    await waitFor(() => expect(result.current.add.isError).toBe(true))
+    // The failed write re-reads the day; the page banner follows the day's error, which must stay clear.
+    await waitFor(() => expect(journalApi.getJournalDay).toHaveBeenCalledTimes(2))
+    await settle()
+    expect(result.current.day.error).toBeNull()
+    expect(result.current.day.isMissing).toBe(true)
     expect(journalApi[write]).not.toHaveBeenCalled()
   })
 

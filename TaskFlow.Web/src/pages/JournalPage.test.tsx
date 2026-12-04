@@ -262,6 +262,13 @@ describe('JournalPage', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/journal/05-29-2026', { replace: true, state: { weekendRedirect: true } })
   })
 
+  it('never asks for a weekend day while weekdaysOnly redirects, so a weekend is never started', () => {
+    mockOutletContext.weekdaysOnly = true
+    renderPage('/journal/05-30-2026')
+    const asked = new Set(vi.mocked(useEnsureJournalEntry).mock.calls.map(c => c[0]))
+    expect(asked).toEqual(new Set(['2026-05-29']))
+  })
+
   it('redirects Sunday to preceding Friday when weekdaysOnly=true', () => {
     mockOutletContext.weekdaysOnly = true
     // 2026-05-31 is a Sunday; preceding Friday is 2026-05-29

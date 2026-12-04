@@ -325,6 +325,46 @@ public sealed class JournalEntriesByDateTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task GetAndPost_ReturnTheDaysLogEntries()
+    {
+        var date = TodayAt(0).AddDays(-1);
+        await WithDbAsync(async db =>
+        {
+            var entry = new JournalEntry { Title = "t", Date = date, CreatedAt = DateTime.UtcNow };
+            entry.LogEntries.Add(new JournalLogEntry { Content = "a log line", CreatedAt = DateTime.UtcNow });
+            db.JournalEntries.Add(entry);
+            await db.SaveChangesAsync(Ct);
+            return 0;
+        });
+
+        using var get = await _client.GetAsync($"{Url(date)}?timezoneOffsetMinutes=0", Ct);
+        using var post = await StartAsync(date, 0);
+
+        var read = (await BodyAsync(get)).GetProperty("logEntries").EnumerateArray().Single();
+        Assert.Equal("a log line", read.GetProperty("content").GetString());
+        var started = (await BodyAsync(post)).GetProperty("entry").GetProperty("logEntries").EnumerateArray().Single();
+        Assert.Equal("a log line", started.GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public async Task Post_AfterATodoCreatedTheDay_ReturnsThatEntry_AndKeepsOne()
+    {
+        var date = TodayAt(0).AddDays(2);
+        using var todo = await _client.PostAsJsonAsync(
+            "/api/v1/TaskItems", new { title = "first todo", status = "todo", journalDate = date, timezoneOffsetMinutes = 0 }, Ct);
+        Assert.Equal(HttpStatusCode.Created, todo.StatusCode);
+        var taskId = (await BodyAsync(todo)).GetProperty("id").GetInt32();
+
+        using var response = await StartAsync(date, 0);
+        var body = await BodyAsync(response);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.False(body.GetProperty("started").GetBoolean());
+        Assert.Contains(taskId, body.GetProperty("entry").GetProperty("todoTaskItemIds").EnumerateArray().Select(e => e.GetInt32()));
+        Assert.Equal(1, await EntryCountAsync());
+    }
+
+    [Fact]
     public async Task ByIdRoute_StillResolvesBesideByDate()
     {
         using var started = await StartAsync(TodayAt(0).AddDays(2), 0);

@@ -279,6 +279,24 @@ describe('useEnsureJournalEntry on other dates', () => {
     expect(journalApi.startJournalDay).not.toHaveBeenCalled()
   })
 
+  it('loads the new date when today\'s start succeeds after the user has switched away', async () => {
+    const post = deferred()
+    vi.mocked(journalApi.startJournalDay).mockReturnValue(post.promise)
+    // The start's refresh cancels the read already in flight for the new date, so it must be issued again.
+    vi.mocked(journalApi.getJournalDay)
+      .mockReturnValueOnce(deferred().promise)
+      .mockResolvedValue(ok(mkEntry(4, YESTERDAY)))
+    const { wrapper, queryClient } = setupClient()
+    const { result, rerender } = renderDay(wrapper, TODAY)
+    rerender({ d: YESTERDAY })
+    await waitFor(() => expect(journalApi.getJournalDay).toHaveBeenCalledTimes(1))
+    await act(async () => { post.resolve(started(7, TODAY)) })
+    await waitFor(() => expect(result.current.entry?.id).toBe(4))
+    expect(result.current.error).toBeNull()
+    expect(queryClient.getQueryData(journalKeys.byDate(TODAY))).toEqual(mkEntry(7, TODAY))
+    expect(queryClient.getQueryData(journalKeys.byDate(YESTERDAY))).toEqual(mkEntry(4, YESTERDAY))
+  })
+
   it('never shows another date\'s entry or error after a switch while requests are in flight', async () => {
     const post = deferred()
     const read = deferred()
@@ -392,6 +410,19 @@ describe('first write on a day with no entry', () => {
     // The POST succeeded, so the day is re-read; that read is still hanging.
     expect(journalApi.getJournalDay).toHaveBeenCalledTimes(2)
     expect(result.current.day.error).toBeNull()
+  })
+
+  it('refreshes tasks and todos when a first write starts today, even if the write then fails', async () => {
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(21, TODAY))
+    vi.mocked(journalApi.createLogEntry).mockRejectedValue(new Error('boom'))
+    const { wrapper, queryClient } = setupClient()
+    queryClient.setQueryData(journalKeys.todos(3), { data: [] })
+    queryClient.setQueryData(taskKeys.all, { data: [] })
+    const { result } = renderHook(() => useAddLogEntryMutation(undefined, TODAY), { wrapper })
+    act(() => result.current.mutate({ content: 'x' }))
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(queryClient.getQueryState(journalKeys.todos(3))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(taskKeys.all)?.isInvalidated).toBe(true)
   })
 
   it('sends two quick writes to the same entry', async () => {

@@ -69,7 +69,7 @@ public sealed class TaskFlowClientFlowTests : IntegrationTestBase
         var task = await CreateTaskAsync("Plan later");
         var future = TestClock.Today().AddDays(3);
 
-        var entry = await Client.CreateJournalEntryAsync(future, "Future day", TestClock.OffsetMinutes, Ct);
+        var entry = (await Client.StartJournalDayAsync(future, TestClock.OffsetMinutes, Ct)).Entry;
         await Client.AddJournalTodoAsync(entry.Id, task.Id, TestClock.OffsetMinutes, Ct);
 
         var todos = await Client.GetJournalTodosAsync(entry.Id, TestClock.OffsetMinutes, Ct);
@@ -263,7 +263,7 @@ public sealed class TaskFlowClientFlowTests : IntegrationTestBase
     [Fact]
     public async Task AppendJournalSummary_AddsTheTextAfterABlankLine()
     {
-        var entry = await Client.CreateJournalEntryAsync(TestClock.Today(), "Today", TestClock.OffsetMinutes, Ct);
+        var entry = (await Client.StartJournalDayAsync(TestClock.Today(), TestClock.OffsetMinutes, Ct)).Entry;
 
         var first = await Client.AppendJournalSummaryAsync(entry.Id, "  First part  ", Ct);
         var second = await Client.AppendJournalSummaryAsync(entry.Id, "Second part", Ct);

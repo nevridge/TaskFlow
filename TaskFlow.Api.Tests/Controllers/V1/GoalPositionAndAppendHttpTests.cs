@@ -134,9 +134,16 @@ public sealed class GoalPositionAndAppendHttpTests : GoalsApiTestBase
     private async Task<int> CreateEntryAsync(string? summary = null)
     {
         var (status, json) = await SendAsync(
-            HttpMethod.Post, "/api/v1/JournalEntries", new { title = "Day", date = "2031-05-05", summary });
+            HttpMethod.Post, "/api/v1/JournalEntries/by-date/2031-05-05", new { timezoneOffsetMinutes = 0 });
         Assert.Equal(HttpStatusCode.Created, status);
-        return json.GetProperty("id").GetInt32();
+        var id = json.GetProperty("entry").GetProperty("id").GetInt32();
+        if (summary is not null)
+        {
+            var (putStatus, _) = await SendAsync(HttpMethod.Put, $"/api/v1/JournalEntries/{id}", new { title = "Day", summary });
+            Assert.Equal(HttpStatusCode.OK, putStatus);
+        }
+
+        return id;
     }
 
     private Task<(HttpStatusCode Status, JsonElement Body)> AppendAsync(int id, string? text) =>

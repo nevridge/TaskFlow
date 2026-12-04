@@ -295,6 +295,36 @@ public sealed class JournalEntriesByDateTests : IAsyncDisposable
     }
 
     [Fact]
+    public async Task RemovedCreateRoute_IsRejected_AndCreatesNothing()
+    {
+        using var response = await _client.PostAsJsonAsync(
+            "/api/v1/JournalEntries", new { title = "t", date = $"{TodayAt(0):yyyy-MM-dd}", timezoneOffsetMinutes = 0 }, Ct);
+
+        Assert.True(response.StatusCode is HttpStatusCode.MethodNotAllowed or HttpStatusCode.NotFound, response.StatusCode.ToString());
+        Assert.Equal(0, await EntryCountAsync());
+    }
+
+    [Fact]
+    public async Task RemovedCarryForwardRoute_Returns404_AndMovesNothing()
+    {
+        var today = TodayAt(0);
+        var taskId = await SeedOpenTaskOnAsync(today.AddDays(-1));
+        var todayId = await WithDbAsync(async db =>
+        {
+            var entry = new JournalEntry { Title = "t", Date = today, CreatedAt = DateTime.UtcNow };
+            db.JournalEntries.Add(entry);
+            await db.SaveChangesAsync(Ct);
+            return entry.Id;
+        });
+
+        using var response = await _client.PostAsJsonAsync(
+            $"/api/v1/JournalEntries/{todayId}/carry-forward", new { timezoneOffsetMinutes = 0 }, Ct);
+
+        Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+        Assert.Equal(0, await WithDbAsync(db => Task.FromResult(db.TaskItems.Single(t => t.Id == taskId).MoveCount)));
+    }
+
+    [Fact]
     public async Task ByIdRoute_StillResolvesBesideByDate()
     {
         using var started = await StartAsync(TodayAt(0).AddDays(2), 0);

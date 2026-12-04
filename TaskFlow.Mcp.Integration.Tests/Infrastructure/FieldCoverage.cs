@@ -23,7 +23,6 @@ public static partial class FieldCoverage
         ["PATCH TaskItems/{id}"] = typeof(TaskItemDto),
         ["GET JournalEntries/{id}/todos"] = typeof(TaskItemDto),
         ["GET JournalEntries"] = typeof(JournalEntryDto),
-        ["POST JournalEntries"] = typeof(JournalEntryDto),
         ["PUT JournalEntries/{id}"] = typeof(JournalEntryDto),
         ["POST JournalEntries/{id}/summary/append"] = typeof(JournalEntryDto),
         ["POST JournalEntries/{id}/logs"] = typeof(LogEntryDto),

@@ -39,18 +39,6 @@ export type AssignProjectTaskDto = {
     taskItemId?: number | string;
 };
 
-export type CarryForwardRequestDto = {
-    /**
-     * Minutes ahead of UTC (e.g. -300 for UTC-5). Null means not supplied.
-     */
-    timezoneOffsetMinutes?: null | number | string;
-};
-
-export type CarryForwardResponseDto = {
-    movedCount?: number | string;
-    movedTaskItemIds?: Array<number | string>;
-};
-
 export type CreateAreaDto = {
     name?: string;
 };
@@ -66,16 +54,6 @@ export type CreateGoalDto = {
      * be Next or the position is outside 1..N+1; nothing is saved.
      */
     position?: null | number | string;
-};
-
-export type CreateJournalEntryDto = {
-    title: string;
-    summary?: null | string;
-    date?: string;
-    /**
-     * Minutes ahead of UTC (e.g. -300 for UTC-5). Null means not supplied; no carry-forward happens.
-     */
-    timezoneOffsetMinutes?: null | number | string;
 };
 
 export type CreateJournalLogEntryDto = {
@@ -790,22 +768,6 @@ export type GetApiV1JournalEntriesResponses = {
 
 export type GetApiV1JournalEntriesResponse = GetApiV1JournalEntriesResponses[keyof GetApiV1JournalEntriesResponses];
 
-export type PostApiV1JournalEntriesData = {
-    body: CreateJournalEntryDto;
-    path?: never;
-    query?: never;
-    url: '/api/v1/JournalEntries';
-};
-
-export type PostApiV1JournalEntriesResponses = {
-    /**
-     * OK
-     */
-    200: JournalEntryResponseDto;
-};
-
-export type PostApiV1JournalEntriesResponse = PostApiV1JournalEntriesResponses[keyof PostApiV1JournalEntriesResponses];
-
 export type DeleteApiV1JournalEntriesByIdData = {
     body?: never;
     path: {
@@ -918,24 +880,6 @@ export type PostApiV1JournalEntriesByDateByDateResponses = {
 };
 
 export type PostApiV1JournalEntriesByDateByDateResponse = PostApiV1JournalEntriesByDateByDateResponses[keyof PostApiV1JournalEntriesByDateByDateResponses];
-
-export type PostApiV1JournalEntriesByIdCarryForwardData = {
-    body?: null | CarryForwardRequestDto;
-    path: {
-        id: number | string;
-    };
-    query?: never;
-    url: '/api/v1/JournalEntries/{id}/carry-forward';
-};
-
-export type PostApiV1JournalEntriesByIdCarryForwardResponses = {
-    /**
-     * OK
-     */
-    200: CarryForwardResponseDto;
-};
-
-export type PostApiV1JournalEntriesByIdCarryForwardResponse = PostApiV1JournalEntriesByIdCarryForwardResponses[keyof PostApiV1JournalEntriesByIdCarryForwardResponses];
 
 export type PostApiV1JournalEntriesByIdSummaryAppendData = {
     body: AppendJournalSummaryDto;

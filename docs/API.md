@@ -524,7 +524,7 @@ The local day is the UTC `completedAt` shifted by `timezoneOffsetMinutes`. Viewi
 
 ### Journal Entries
 
-`GET /api/v1/JournalEntries`, `GET /api/v1/JournalEntries/{id}` and `GET /api/v1/JournalEntries/by-date/{date}` accept the same optional `timezoneOffsetMinutes` query parameter (400 outside -720..840). `todoTaskItemIds` lists every task, subtasks included, that is a todo on the entry's day under the rule above, computed in one batched query. For the same day and offset it equals the ids of the rows returned by the todos endpoint. `POST` responses, and the `409` `existingEntry`, use the request's offset when it has one and UTC otherwise. `PUT /api/v1/JournalEntries/{id}` takes no offset, so its response attributes `todoTaskItemIds` to **UTC days** and can differ from `GET` near day boundaries (known limitation, tracked as #406).
+`GET /api/v1/JournalEntries`, `GET /api/v1/JournalEntries/{id}` and `GET /api/v1/JournalEntries/by-date/{date}` accept the same optional `timezoneOffsetMinutes` query parameter (400 outside -720..840). `todoTaskItemIds` lists every task, subtasks included, that is a todo on the entry's day under the rule above, computed in one batched query. For the same day and offset it equals the ids of the rows returned by the todos endpoint. `POST` responses use the request's offset when it has one and UTC otherwise. `PUT /api/v1/JournalEntries/{id}` takes no offset, so its response attributes `todoTaskItemIds` to **UTC days** and can differ from `GET` near day boundaries (known limitation, tracked as #406).
 
 ### Get or Start a Journal Day by Date
 
@@ -573,8 +573,6 @@ Read only: it never creates an entry and never moves a task.
 - `200 OK` - the entry, in the same shape as `GET /api/v1/JournalEntries/{id}` (not wrapped, and no `started`; its `movedCount` and `movedTaskItemIds` are always `0` and `[]`).
 - `400 Bad Request` - `date` is not a valid date, or the offset is outside -720..840.
 - `404 Not Found` - no entry exists for the date.
-
-`POST /api/v1/JournalEntries` and `POST /api/v1/JournalEntries/{id}/carry-forward` are unchanged; `POST /api/v1/JournalEntries` still returns `409` for a date that already has an entry.
 
 ### Add a Todo
 

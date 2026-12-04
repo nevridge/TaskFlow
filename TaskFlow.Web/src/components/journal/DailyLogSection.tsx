@@ -11,7 +11,9 @@ import { formatTime } from '@/lib/journal-utils'
 import { TaskTypeahead } from './TaskTypeahead'
 
 interface Props {
-  entryId: number
+  /** Undefined while the day has no entry; the first add creates it. */
+  entryId: number | undefined
+  isoDate?: string
   logEntries: JournalLogEntryResponseDto[]
 }
 
@@ -32,8 +34,12 @@ function LogText({ id, content, onEdit }: { id: number; content: string; onEdit:
   )
 }
 
-export const DailyLogSection = forwardRef<DailyLogSectionHandle, Props>(function DailyLogSection({ entryId, logEntries: allLogEntries }, ref) {
-  const addLog = useAddLogEntryMutation(entryId)
+export const DailyLogSection = forwardRef<DailyLogSectionHandle, Props>(function DailyLogSection({ entryId, isoDate, logEntries: allLogEntries }, ref) {
+  const addLog = useAddLogEntryMutation(entryId, isoDate)
+  // Row actions only: a day with no entry has no rows.
+  const rowEntryId = entryId ?? 0
+  // Set when the first add on a day with no entry fails; the restored draft is the retry.
+  const [saveFailed, setSaveFailed] = useState(false)
   const queryClient = useQueryClient()
   const { requestDelete, isHidden } = useUndoableDelete()
   // Entries waiting out the undo window stay in the cache but are not shown or counted.
@@ -51,7 +57,7 @@ export const DailyLogSection = forwardRef<DailyLogSectionHandle, Props>(function
         }),
     [allLogEntries, isHidden],
   )
-  const updateLog = useUpdateLogEntryMutation(entryId)
+  const updateLog = useUpdateLogEntryMutation(rowEntryId)
 
   // Decided once per mount because it changes whether the field is disabled while saving (disabling would
   // blur it and close the soft keyboard). The edit trigger decides per event instead, so a hybrid device can
@@ -128,6 +134,8 @@ export const DailyLogSection = forwardRef<DailyLogSectionHandle, Props>(function
     const text = draft.trim()
     if (!text) return
     const linkedTaskId = draftTaskItemId
+    const firstWrite = entryId == null
+    setSaveFailed(false)
     const newestAtSubmit = logEntriesRef.current[0]?.id
     addLog.mutate(
       { content: text, taskItemId: linkedTaskId },
@@ -142,6 +150,7 @@ export const DailyLogSection = forwardRef<DailyLogSectionHandle, Props>(function
         },
         // Put the text and link back if the save failed, unless something was typed since
         onError: () => {
+          if (firstWrite) setSaveFailed(true)
           scrollToTopPending.current = false
           setDraft(current => current || text)
           if (!draftRef.current) {
@@ -175,7 +184,7 @@ export const DailyLogSection = forwardRef<DailyLogSectionHandle, Props>(function
       key: `log:${en.id}`,
       message: 'Log entry deleted',
       errorMessage: "Couldn't delete. Restored.",
-      commit: () => deleteLogEntry(entryId, en.id),
+      commit: () => deleteLogEntry(rowEntryId, en.id),
       invalidate: () => queryClient.invalidateQueries({ queryKey: journalKeys.all }),
       restoreFocus: () => {
         if (section?.dataset.entryId !== String(entryId)) return
@@ -252,6 +261,8 @@ export const DailyLogSection = forwardRef<DailyLogSectionHandle, Props>(function
           </button>
         </div>
       </form>
+
+      {saveFailed && <p className="todo-error" role="alert">Couldn't save. Please try again.</p>}
 
       <div
         className="log-scroll"

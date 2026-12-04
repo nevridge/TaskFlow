@@ -13,6 +13,10 @@ import type { NotesSectionHandle } from '@/components/journal/NotesSection'
 import { useJournalKeyboardShortcuts } from '@/hooks/useJournalKeyboardShortcuts'
 import type { AppContext } from '@/components/Layout'
 import '@/journal.css'
+import type { JournalLogEntryResponseDto } from '@/api/journal'
+
+// A stable reference for a day with no entry, so the log section's memo holds.
+const EMPTY_LOGS: JournalLogEntryResponseDto[] = []
 
 export function JournalPage() {
   const { date: urlDate } = useParams<{ date: string }>()
@@ -29,10 +33,10 @@ export function JournalPage() {
 
   const { isDark, headerStyle, todoSort, projectStart, weekdaysOnly } = useOutletContext<AppContext>()
 
-  // When weekdays-only is on, never create a journal entry for a weekend date — the
-  // redirect effect will navigate away, but the mutation could still fire before unmount.
+  // When weekdays-only is on, a weekend date loads Friday: the redirect effect navigates there, but the
+  // entry hook runs first and must never start a weekend day.
   const entryDate = weekdaysOnly ? prevWeekday(effectiveDate) : effectiveDate
-  const { entry, isLoading, error } = useEnsureJournalEntry(entryDate)
+  const { entry, isMissing, isLoading, error, retry } = useEnsureJournalEntry(entryDate)
 
   const todosSectionRef = useRef<TodosSectionHandle>(null)
   const logSectionRef = useRef<DailyLogSectionHandle>(null)
@@ -85,37 +89,41 @@ export function JournalPage() {
         )}
 
         {error && (
-          <div className="j-error">
-            Failed to load journal entry. Please refresh.
+          <div className="j-error" role="alert">
+            <span>Failed to load journal entry. Please refresh.</span>
+            <button type="button" className="j-retry" onClick={retry}>Retry</button>
           </div>
         )}
 
         <article className="journal">
           <JournalHeader isoDate={effectiveDate} style={headerStyle} projectStart={projectStart} weekdaysOnly={weekdaysOnly} />
 
-          {isLoading && !entry ? (
+          {isLoading && !entry && !isMissing ? (
             <div className="j-loading">Loading…</div>
-          ) : entry ? (
+          ) : entry || isMissing ? (
             <>
               <section className="j-grid">
                 <TodosSection
                   ref={todosSectionRef}
-                  entryId={entry.id}
+                  entryId={entry?.id}
                   isoDate={effectiveDate}
                   sort={todoSort}
                 />
+                {/* Keyed on the date, not the entry: creating the entry must not remount (and lose a draft). */}
                 <DailyLogSection
                   ref={logSectionRef}
-                  key={entry.id}
-                  entryId={entry.id}
-                  logEntries={entry.logEntries}
+                  key={entryDate}
+                  entryId={entry?.id}
+                  isoDate={entryDate}
+                  logEntries={entry?.logEntries ?? EMPTY_LOGS}
                 />
               </section>
 
               <NotesSection
                 ref={notesSectionRef}
-                key={entry.id}
-                entryId={entry.id}
+                key={entryDate}
+                entryId={entry?.id}
+                isoDate={entryDate}
               />
             </>
           ) : null}

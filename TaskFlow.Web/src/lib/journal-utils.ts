@@ -155,11 +155,6 @@ export function formatStartedAt(isoString: string): string {
   return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}, ${formatTime(isoString)}`
 }
 
-export function formatEntryTitle(s: string): string {
-  const d = parseISO(s)
-  return `${MONTH_NAMES[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`
-}
-
 /** MM-DD-YYYY ↔ YYYY-MM-DD */
 export function isoToUrlDate(s: string): string {
   const d = parseISO(s)

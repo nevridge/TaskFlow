@@ -297,3 +297,37 @@ describe('NotesSection', () => {
     expect(document.activeElement).toBe(screen.getByPlaceholderText(/add a note/i))
   })
 })
+
+describe('NotesSection first note on a day with no entry', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    createNoteMutate.mockReset()
+    vi.mocked(useJournalNotes).mockReturnValue({ data: [], isLoading: false } as never)
+  })
+
+  it('shows an inline alert with the restored draft when the save fails, and clears it on resubmit', async () => {
+    createNoteMutate.mockImplementationOnce((_text, opts) => {
+      setTimeout(() => act(() => opts.onError()), 0)
+    })
+    render(<NotesSection entryId={undefined} isoDate="2999-01-04" />)
+    const input = screen.getByPlaceholderText(/add a note/i)
+    await userEvent.type(input, 'First note{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save. Please try again.")
+    expect(input).toHaveValue('First note')
+
+    await userEvent.type(input, '{Enter}')
+    expect(createNoteMutate).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('adds no inline alert when the day already has an entry', async () => {
+    createNoteMutate.mockImplementation((_text, opts) => {
+      setTimeout(() => act(() => opts.onError()), 0)
+    })
+    renderSection()
+    const input = screen.getByPlaceholderText(/add a note/i)
+    await userEvent.type(input, 'Another{Enter}')
+    await waitFor(() => expect(input).toHaveValue('Another'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})

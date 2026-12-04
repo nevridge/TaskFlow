@@ -14,8 +14,8 @@ import { client } from './client/client.gen'
 import {
   getJournalEntries,
   getJournalTodos,
-  carryForwardJournalEntry,
-  createJournalEntry,
+  getJournalDay,
+  startJournalDay,
   updateLogEntry,
   removeJournalTodo,
   deleteLogEntry,
@@ -53,37 +53,30 @@ describe('journal api deletes reject on HTTP errors (mocked client)', () => {
   })
 })
 
-describe('journal api carry-forward (mocked client)', () => {
+describe('journal api by-date (mocked client)', () => {
   beforeEach(() => vi.clearAllMocks())
 
-  it('carryForwardJournalEntry posts the offset to the carry-forward endpoint', () => {
-    carryForwardJournalEntry(7, -300)
+  it('getJournalDay GETs the date with the offset as a query and resolves on HTTP errors so a 404 can be read', () => {
+    getJournalDay('2026-06-10', 0)
 
-    expect(client.post).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url: '/api/v1/JournalEntries/{id}/carry-forward',
-        path: { id: 7 },
-        body: { timezoneOffsetMinutes: -300 },
-      }),
-    )
+    expect(client.get).toHaveBeenCalledWith({
+      url: '/api/v1/JournalEntries/by-date/{date}',
+      path: { date: '2026-06-10' },
+      query: { timezoneOffsetMinutes: 0 },
+      throwOnError: false,
+    })
   })
 
-  it('carryForwardJournalEntry sends an undefined offset when none is supplied', () => {
-    carryForwardJournalEntry(7)
+  it('startJournalDay POSTs the offset in a JSON body and rejects on HTTP errors', () => {
+    startJournalDay('2026-06-10', -300)
 
-    const arg = vi.mocked(client.post).mock.calls[0][0] as { body: { timezoneOffsetMinutes?: number } }
-    expect(arg.body.timezoneOffsetMinutes).toBeUndefined()
-  })
-
-  it('createJournalEntry forwards timezoneOffsetMinutes in the body', () => {
-    createJournalEntry({ title: 't', date: '2026-06-10', timezoneOffsetMinutes: -300 })
-
-    expect(client.post).toHaveBeenCalledWith(
-      expect.objectContaining({
-        url: '/api/v1/JournalEntries',
-        body: { title: 't', date: '2026-06-10', timezoneOffsetMinutes: -300 },
-      }),
-    )
+    expect(client.post).toHaveBeenCalledWith({
+      url: '/api/v1/JournalEntries/by-date/{date}',
+      path: { date: '2026-06-10' },
+      body: { timezoneOffsetMinutes: -300 },
+      headers: { 'Content-Type': 'application/json' },
+      throwOnError: true,
+    })
   })
 })
 

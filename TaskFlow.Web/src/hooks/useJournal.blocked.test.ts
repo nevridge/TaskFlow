@@ -15,9 +15,8 @@ import {
 import type { TaskItemResponseDto } from '@/api/journal'
 
 vi.mock('@/api/journal', () => ({
-  getJournalEntries: vi.fn(),
-  createJournalEntry: vi.fn(),
-  carryForwardJournalEntry: vi.fn(),
+  getJournalDay: vi.fn(),
+  startJournalDay: vi.fn(),
   getJournalTodos: vi.fn(),
   removeJournalTodo: vi.fn(),
   createLogEntry: vi.fn(),

@@ -152,9 +152,8 @@ All server state (fetching, caching, mutation, invalidation) is encapsulated in 
 - `useDeleteNoteMutation(taskId)` — direct delete (rejects on HTTP errors), invalidates note list
 
 **`useJournal.ts`** exports:
-- `useJournalEntries()` — fetch all journal entries (includes embedded log entries)
 - `useJournalTodos(entryId)` — fetch tasks linked to an entry
-- `useEnsureJournalEntry(isoDate)` — finds or auto-creates the entry for a given date
+- `useEnsureJournalEntry(isoDate)` — loads one day's entry: POST by-date for today, GET by-date otherwise, never creating a day on view
 - `useUpdateNotesMutation(entryId, entryTitle)` — debounced summary save
 - `useCreateTodoMutation(entryId)` — creates a TaskItem then links it to the entry
 - `useToggleTodoMutation(entryId)` — toggles task status (`todo` ↔ `completed`)

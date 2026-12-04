@@ -1,9 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { createElement } from 'react'
+import { createElement, StrictMode } from 'react'
 import {
-  useJournalEntries,
   useJournalTodos,
   useEnsureJournalEntry,
   useJournalNotes,
@@ -25,9 +24,9 @@ import { taskKeys } from './useTasks'
 import { getTimezoneOffsetMinutes } from '@/lib/journal-utils'
 
 vi.mock('@/api/journal', () => ({
+  getJournalDay: vi.fn(),
+  startJournalDay: vi.fn(),
   getJournalEntries: vi.fn(),
-  createJournalEntry: vi.fn(),
-  carryForwardJournalEntry: vi.fn(),
   getJournalTodos: vi.fn(),
   removeJournalTodo: vi.fn(),
   createLogEntry: vi.fn(),
@@ -58,18 +57,6 @@ function makeWrapper() {
     createElement(QueryClientProvider, { client: queryClient }, children)
 }
 
-describe('useJournalEntries', () => {
-  beforeEach(() => vi.clearAllMocks())
-
-  it('calls getJournalEntries', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
-    const { result } = renderHook(() => useJournalEntries(), { wrapper: makeWrapper() })
-    await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
-    expect(journalApi.getJournalEntries).toHaveBeenCalledOnce()
-    expect(journalApi.getJournalEntries).toHaveBeenCalledWith(getTimezoneOffsetMinutes())
-  })
-})
-
 describe('useJournalTodos', () => {
   beforeEach(() => vi.clearAllMocks())
 
@@ -88,316 +75,356 @@ describe('useJournalTodos', () => {
   })
 })
 
-describe('useEnsureJournalEntry', () => {
-  beforeEach(() => vi.clearAllMocks())
+const TODAY = '2026-06-10'
+const YESTERDAY = '2026-06-09'
+const TOMORROW = '2026-06-11'
 
-  it('returns entry when it exists in cache without creating', async () => {
-    const entry = { id: 1, date: '2026-05-28', title: 'May 28, 2026', todoTaskItemIds: [], logEntries: [], createdAt: '', summary: null, updatedAt: null, movedCount: 0, movedTaskItemIds: [] }
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [entry], response: new Response() } as never)
-    const { result } = renderHook(() => useEnsureJournalEntry('2026-05-28'), { wrapper: makeWrapper() })
-    await waitFor(() => expect(result.current.isLoading).toBe(false))
-    expect(result.current.entry).toEqual(entry)
-    expect(journalApi.createJournalEntry).not.toHaveBeenCalled()
+const mkEntry = (id: number, date: string) =>
+  ({ id, date, title: date, todoTaskItemIds: [], logEntries: [], createdAt: '', summary: null, updatedAt: null })
+const ok = (data: unknown) => ({ data, response: new Response() }) as never
+const started = (id: number, date: string) => ok({ entry: mkEntry(id, date), started: true, movedCount: 0, movedTaskItemIds: [] })
+const noEntry = () => ({ error: { title: 'Not Found' }, response: { status: 404 } }) as never
+const settle = () => act(async () => { await new Promise(r => setTimeout(r, 50)) })
+
+function deferred() {
+  let resolve!: (v: unknown) => void
+  let reject!: (e: unknown) => void
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej })
+  return { promise: promise as never, resolve, reject }
+}
+
+// retry: 1 is the app default, so a query that must not retry has to say so itself.
+function setupClient({ strict = false } = {}) {
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: 1, retryDelay: 0, staleTime: 30_000 } } })
+  const provider = ({ children }: { children: React.ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children)
+  const wrapper = strict
+    ? ({ children }: { children: React.ReactNode }) => createElement(StrictMode, null, createElement(provider, null, children))
+    : provider
+  return { queryClient, wrapper }
+}
+
+const renderDay = (wrapper: ReturnType<typeof setupClient>['wrapper'], date: string) =>
+  renderHook(({ d }) => useEnsureJournalEntry(d), { wrapper, initialProps: { d: date } })
+
+function pinToday() {
+  vi.resetAllMocks()
+  vi.useFakeTimers({ toFake: ['Date'] })
+  vi.setSystemTime(new Date(2026, 5, 10, 12, 0, 0))
+  vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(300)
+}
+
+function unpinToday() {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+}
+
+describe('useEnsureJournalEntry on today', () => {
+  beforeEach(pinToday)
+  afterEach(unpinToday)
+
+  it('starts the day exactly once with the client offset under StrictMode and rerenders, reading nothing first', async () => {
+    const post = deferred()
+    vi.mocked(journalApi.startJournalDay).mockReturnValue(post.promise)
+    const { wrapper, queryClient } = setupClient({ strict: true })
+    const { result, rerender } = renderDay(wrapper, TODAY)
+    rerender({ d: TODAY })
+    await settle()
+    expect(result.current.isLoading).toBe(true)
+    expect(journalApi.getJournalDay).not.toHaveBeenCalled()
+
+    await act(async () => { post.resolve(started(7, TODAY)) })
+    await waitFor(() => expect(result.current.entry?.id).toBe(7))
+    rerender({ d: TODAY })
+    await settle()
+
+    expect(journalApi.startJournalDay).toHaveBeenCalledTimes(1)
+    expect(journalApi.startJournalDay).toHaveBeenCalledWith(TODAY, -300)
+    expect(journalApi.getJournalDay).not.toHaveBeenCalled()
+    expect(journalApi.getJournalEntries).not.toHaveBeenCalled()
+    expect(queryClient.getQueryData(journalKeys.byDate(TODAY))).toEqual(mkEntry(7, TODAY))
+    expect(result.current.isLoading).toBe(false)
   })
 
-  it('calls createJournalEntry when no matching entry exists', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue({ data: { id: 2, date: '2026-05-28', title: 'May 28, 2026', todoTaskItemIds: [], logEntries: [], createdAt: '', movedCount: 0, movedTaskItemIds: [] }, response: new Response() } as never)
-    renderHook(() => useEnsureJournalEntry('2026-05-28'), { wrapper: makeWrapper() })
-    await waitFor(() => expect(journalApi.createJournalEntry).toHaveBeenCalledWith(
-      expect.objectContaining({ date: '2026-05-28' }), { throwOnError: false }
-    ))
-    // Non-today date never sends an offset
-    const body = vi.mocked(journalApi.createJournalEntry).mock.calls[0][0]
-    expect(body).not.toHaveProperty('timezoneOffsetMinutes')
+  it('refreshes journal todos and tasks even when nothing was reported moved', async () => {
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(7, TODAY))
+    const { wrapper, queryClient } = setupClient()
+    queryClient.setQueryData(journalKeys.todos(3), { data: [] })
+    queryClient.setQueryData(taskKeys.all, { data: [] })
+    const { result } = renderDay(wrapper, TODAY)
+    await waitFor(() => expect(result.current.entry?.id).toBe(7))
+    expect(queryClient.getQueryState(journalKeys.todos(3))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(taskKeys.all)?.isInvalidated).toBe(true)
   })
 
-  it('calls createJournalEntry at most once (ref guard)', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue({ data: { id: 3, date: '2026-05-28', title: 'May 28, 2026', todoTaskItemIds: [], logEntries: [], createdAt: '', movedCount: 0, movedTaskItemIds: [] }, response: new Response() } as never)
-    const { rerender } = renderHook(() => useEnsureJournalEntry('2026-05-28'), { wrapper: makeWrapper() })
-    await waitFor(() => expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1))
-    rerender()
-    await act(async () => { await new Promise(r => setTimeout(r, 50)) })
-    expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1)
+  it('reads with GET on a later invalidation, without a second POST', async () => {
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(7, TODAY))
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(ok({ ...mkEntry(7, TODAY), title: 'fresh' }))
+    const { wrapper, queryClient } = setupClient()
+    const { result } = renderDay(wrapper, TODAY)
+    await waitFor(() => expect(result.current.entry?.id).toBe(7))
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: journalKeys.all }) })
+    await waitFor(() => expect(result.current.entry?.title).toBe('fresh'))
+    expect(journalApi.getJournalDay).toHaveBeenCalledWith(TODAY, -300)
+    expect(journalApi.startJournalDay).toHaveBeenCalledTimes(1)
+  })
+
+  it('starts again on remount and on returning to today, showing the cached entry while the POST runs', async () => {
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(7, TODAY))
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(ok(mkEntry(8, TOMORROW)))
+    const { wrapper } = setupClient()
+    const first = renderDay(wrapper, TODAY)
+    await waitFor(() => expect(first.result.current.entry?.id).toBe(7))
+    first.rerender({ d: TOMORROW })
+    await waitFor(() => expect(first.result.current.entry?.id).toBe(8))
+    await settle()
+
+    vi.mocked(journalApi.startJournalDay).mockReturnValue(deferred().promise)
+    first.rerender({ d: TODAY })
+    expect(first.result.current.entry?.id).toBe(7)
+    await waitFor(() => expect(journalApi.startJournalDay).toHaveBeenCalledTimes(2))
+    first.unmount()
+
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(7, TODAY))
+    const { wrapper: freshWrapper } = setupClient()
+    const again = renderDay(freshWrapper, TODAY)
+    await waitFor(() => expect(again.result.current.entry?.id).toBe(7))
+    again.unmount()
+    await settle()
+    renderDay(freshWrapper, TODAY)
+    await waitFor(() => expect(journalApi.startJournalDay).toHaveBeenCalledTimes(4))
+  })
+
+  it('re-reads the day when a write invalidated it while the POST was in flight', async () => {
+    const post = deferred()
+    vi.mocked(journalApi.startJournalDay).mockReturnValue(post.promise)
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(ok({ ...mkEntry(7, TODAY), title: 'with the new log' }))
+    const { wrapper, queryClient } = setupClient()
+    queryClient.setQueryData(journalKeys.byDate(TODAY), mkEntry(7, TODAY))
+    const { result } = renderDay(wrapper, TODAY)
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: journalKeys.all }) })
+    await act(async () => { post.resolve(started(7, TODAY)) })
+    await waitFor(() => expect(result.current.entry?.title).toBe('with the new log'))
+  })
+
+  it('reports a failed start without retrying by itself, and Retry POSTs until it succeeds', async () => {
+    vi.mocked(journalApi.startJournalDay)
+      .mockRejectedValueOnce(new Error('first'))
+      .mockRejectedValueOnce(new Error('second'))
+      .mockResolvedValue(started(7, TODAY))
+    const { wrapper } = setupClient()
+    const { result } = renderDay(wrapper, TODAY)
+    await waitFor(() => expect(result.current.error?.message).toBe('first'))
+    await settle()
+    expect(journalApi.startJournalDay).toHaveBeenCalledTimes(1)
+    expect(result.current.entry).toBeUndefined()
+    expect(result.current.isMissing).toBe(false)
+
+    act(() => result.current.retry())
+    await waitFor(() => expect(result.current.error?.message).toBe('second'))
+    act(() => result.current.retry())
+    await waitFor(() => expect(result.current.entry?.id).toBe(7))
+    expect(result.current.error).toBeNull()
+    expect(journalApi.startJournalDay).toHaveBeenCalledTimes(3)
+    expect(journalApi.getJournalDay).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['an entry', mkEntry(7, TODAY)],
+    ['a confirmed empty day', null],
+  ])('keeps %s readable and refreshable after a failed start, with the error still reported', async (_name, cached) => {
+    vi.mocked(journalApi.startJournalDay).mockRejectedValue(new Error('boom'))
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(ok({ ...mkEntry(7, TODAY), title: 'after the write' }))
+    const { wrapper, queryClient } = setupClient()
+    queryClient.setQueryData(journalKeys.byDate(TODAY), cached)
+    const { result } = renderDay(wrapper, TODAY)
+    await waitFor(() => expect(result.current.error?.message).toBe('boom'))
+    expect(result.current.isMissing).toBe(cached === null)
+
+    await act(async () => { await queryClient.invalidateQueries({ queryKey: journalKeys.byDate(TODAY) }) })
+    await waitFor(() => expect(result.current.entry?.title).toBe('after the write'))
+    expect(result.current.error?.message).toBe('boom')
+
+    act(() => result.current.retry())
+    await waitFor(() => expect(journalApi.startJournalDay).toHaveBeenCalledTimes(2))
   })
 })
 
-describe('useEnsureJournalEntry carry-forward', () => {
-  const TODAY = '2026-06-10'
-  const TOMORROW = '2026-06-11'
-  const mkEntry = (id: number, date: string) =>
-    ({ id, date, title: date, todoTaskItemIds: [], logEntries: [], createdAt: '', summary: null, updatedAt: null, movedCount: 0, movedTaskItemIds: [] as number[] })
-  const ok = (data: unknown) => ({ data, response: new Response() }) as never
-  // With throwOnError: false a 409 resolves with the error body and the response (the body has no status field).
-  const conflict409 = () =>
-    ({ error: { type: 'about:blank', title: 'Conflict' }, response: { ok: false, status: 409 } }) as never
+describe('useEnsureJournalEntry on other dates', () => {
+  beforeEach(pinToday)
+  afterEach(unpinToday)
 
-  function setup() {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const wrapper = ({ children }: { children: React.ReactNode }) =>
-      createElement(QueryClientProvider, { client: queryClient }, children)
-    return { queryClient, wrapper }
-  }
-  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 50)) })
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 10, 12, 0, 0))
-    vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(300)
-    vi.mocked(journalApi.carryForwardJournalEntry).mockResolvedValue(ok({ movedCount: 0, movedTaskItemIds: [] }))
-  })
-
-  afterEach(() => {
-    vi.restoreAllMocks()
-    vi.useRealTimers()
-  })
-
-  it('creates today with the offset (AC9: 300 -> -300) and does not call carry-forward', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(ok(mkEntry(1, TODAY)))
-    const { wrapper } = setup()
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(journalApi.createJournalEntry).toHaveBeenCalledWith(
-      expect.objectContaining({ date: TODAY, timezoneOffsetMinutes: -300 }), { throwOnError: false }
-    ))
-    await settle()
-    expect(journalApi.carryForwardJournalEntry).not.toHaveBeenCalled()
-  })
-
-  it('does not send an offset or carry for a non-today missing entry', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(ok(mkEntry(2, TOMORROW)))
-    const { wrapper } = setup()
-    renderHook(() => useEnsureJournalEntry(TOMORROW), { wrapper })
-    await waitFor(() => expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1))
-    expect(vi.mocked(journalApi.createJournalEntry).mock.calls[0][0]).not.toHaveProperty('timezoneOffsetMinutes')
-    await settle()
-    expect(journalApi.carryForwardJournalEntry).not.toHaveBeenCalled()
-  })
-
-  it('carries forward exactly once for an existing today entry, despite rerenders and refetches', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([mkEntry(7, TODAY)]))
-    const { wrapper } = setup()
-    const { result, rerender } = renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledWith(7, -300))
-    await settle()
-    rerender()
-    await settle()
-    expect(result.current.entry?.id).toBe(7)
-    expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(1)
-    expect(journalApi.createJournalEntry).not.toHaveBeenCalled()
-  })
-
-  it('never carries for an existing non-today entry', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([mkEntry(8, TOMORROW)]))
-    const { wrapper } = setup()
-    const { result } = renderHook(() => useEnsureJournalEntry(TOMORROW), { wrapper })
-    await waitFor(() => expect(result.current.entry?.id).toBe(8))
-    await settle()
-    expect(journalApi.carryForwardJournalEntry).not.toHaveBeenCalled()
-  })
-
-  it('counts navigating away and back to today as a new load', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([mkEntry(7, TODAY), mkEntry(8, TOMORROW)]))
-    const { wrapper } = setup()
-    const { rerender } = renderHook(({ d }) => useEnsureJournalEntry(d), { wrapper, initialProps: { d: TODAY } })
-    await waitFor(() => expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(1))
-    rerender({ d: TOMORROW })
-    await settle()
-    expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(1)
-    rerender({ d: TODAY })
-    await waitFor(() => expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(2))
-    expect(journalApi.carryForwardJournalEntry).toHaveBeenLastCalledWith(7, -300)
-  })
-
-  it('invalidates journal and task keys when movedCount > 0', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([mkEntry(7, TODAY)]))
-    vi.mocked(journalApi.carryForwardJournalEntry).mockResolvedValue(ok({ movedCount: 3, movedTaskItemIds: [1, 2, 3] }))
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: taskKeys.all }))
-    expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all })
-  })
-
-  it('does not invalidate task keys when movedCount is 0', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([mkEntry(7, TODAY)]))
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    await settle()
-    expect(spy).not.toHaveBeenCalledWith({ queryKey: taskKeys.all })
-  })
-
-  it('does not retry when the carry-forward call fails', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([mkEntry(7, TODAY)]))
-    vi.mocked(journalApi.carryForwardJournalEntry).mockRejectedValue(new Error('boom'))
-    const { wrapper } = setup()
-    const { result, rerender } = renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(1))
-    await settle()
-    rerender()
-    await settle()
-    expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(1)
-    // Failure is silent: no error surfaced, no loading state from the carry call
-    expect(result.current.error).toBeFalsy()
+  it.each([YESTERDAY, TOMORROW])('only reads %s, and a 404 is an empty day rather than an error', async date => {
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(noEntry())
+    const { wrapper } = setupClient()
+    const { result } = renderDay(wrapper, date)
+    await waitFor(() => expect(result.current.isMissing).toBe(true))
+    expect(journalApi.getJournalDay).toHaveBeenCalledWith(date, -300)
+    expect(journalApi.startJournalDay).not.toHaveBeenCalled()
+    expect(result.current.entry).toBeUndefined()
+    expect(result.current.error).toBeNull()
     expect(result.current.isLoading).toBe(false)
-    expect(result.current.entry?.id).toBe(7)
   })
 
-  it('a resolved 409 create for today refetches entries, shows the existing entry, creates only once and carries forward once', async () => {
-    vi.mocked(journalApi.getJournalEntries)
-      .mockResolvedValueOnce(ok([]))
-      .mockResolvedValue(ok([mkEntry(9, TODAY)]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(conflict409())
-    const { wrapper } = setup()
-    const { result } = renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(result.current.entry?.id).toBe(9))
-    await waitFor(() => expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledWith(9, -300))
+  it('reports a non-404 read failure, and Retry reads again', async () => {
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue({ error: new Error('boom'), response: { status: 500 } } as never)
+    const { wrapper } = setupClient()
+    const { result } = renderDay(wrapper, YESTERDAY)
+    await waitFor(() => expect(result.current.error?.message).toBe('boom'))
+    expect(result.current.isMissing).toBe(false)
+
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(ok(mkEntry(4, YESTERDAY)))
+    act(() => result.current.retry())
+    await waitFor(() => expect(result.current.entry?.id).toBe(4))
+    expect(journalApi.startJournalDay).not.toHaveBeenCalled()
+  })
+
+  it('never shows another date\'s entry or error after a switch while requests are in flight', async () => {
+    const post = deferred()
+    const read = deferred()
+    vi.mocked(journalApi.startJournalDay).mockReturnValue(post.promise)
+    vi.mocked(journalApi.getJournalDay).mockImplementation(date =>
+      date === YESTERDAY ? read.promise : (Promise.resolve(noEntry()) as never))
+    const { wrapper } = setupClient()
+    const { result, rerender } = renderDay(wrapper, TODAY)
+    rerender({ d: YESTERDAY })
+    await act(async () => { post.reject(new Error('today failed')) })
     await settle()
-    expect(result.current.error).toBeFalsy()
-    expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1)
-    expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(1)
+    expect(result.current.error).toBeNull()
+    expect(result.current.entry).toBeUndefined()
+    expect(result.current.isLoading).toBe(true)
+
+    rerender({ d: TOMORROW })
+    await act(async () => { read.resolve(ok(mkEntry(4, YESTERDAY))) })
+    await settle()
+    expect(result.current.entry).toBeUndefined()
+    expect(result.current.isMissing).toBe(true)
+  })
+})
+
+describe('first write on a day with no entry', () => {
+  beforeEach(pinToday)
+  afterEach(unpinToday)
+
+  const written = () => ok({ id: 1, content: 'x', journalEntryId: 21, createdAt: '' })
+
+  it('starts the day before writing a log, with the returned id, then refreshes the day', async () => {
+    const post = deferred()
+    vi.mocked(journalApi.startJournalDay).mockReturnValue(post.promise)
+    vi.mocked(journalApi.createLogEntry).mockResolvedValue(written())
+    const { wrapper, queryClient } = setupClient()
+    queryClient.setQueryData(journalKeys.byDate(TOMORROW), null)
+    const { result } = renderHook(() => useAddLogEntryMutation(undefined, TOMORROW), { wrapper })
+    act(() => result.current.mutate({ content: 'first', taskItemId: 4 }))
+    await settle()
+    expect(journalApi.createLogEntry).not.toHaveBeenCalled()
+
+    await act(async () => { post.resolve(started(21, TOMORROW)) })
+    await waitFor(() => expect(result.current.isSuccess).toBe(true))
+    expect(journalApi.createLogEntry).toHaveBeenCalledWith(21, 'first', 4)
+    // The write supplies the entry's appearance: nothing is cached from the POST response itself.
+    expect(queryClient.getQueryData(journalKeys.byDate(TOMORROW))).toBeNull()
+    expect(queryClient.getQueryState(journalKeys.byDate(TOMORROW))?.isInvalidated).toBe(true)
   })
 
-  it('decides "today" at create call time, so a midnight rollover while loading sends the offset', async () => {
-    let resolveEntries: (v: never) => void = () => {}
-    vi.mocked(journalApi.getJournalEntries).mockReturnValue(new Promise(r => { resolveEntries = r as never }) as never)
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(ok(mkEntry(3, TOMORROW)))
-    const { wrapper } = setup()
-    renderHook(() => useEnsureJournalEntry(TOMORROW), { wrapper })
-
-    // Midnight passes while the entries request is still in flight.
-    vi.setSystemTime(new Date(2026, 5, 11, 0, 5, 0))
-    await act(async () => { resolveEntries(ok([])) })
-
-    await waitFor(() => expect(journalApi.createJournalEntry).toHaveBeenCalledWith(
-      expect.objectContaining({ date: TOMORROW, timezoneOffsetMinutes: -300 }), { throwOnError: false }
-    ))
+  it('caches the first note before the day is refreshed, so it never shows as having none', async () => {
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(21, TOMORROW))
+    vi.mocked(journalApi.createJournalNote).mockResolvedValue(written())
+    vi.mocked(journalApi.getJournalNotes).mockResolvedValue(ok([{ id: 1, content: 'x' }]))
+    const { wrapper, queryClient } = setupClient()
+    queryClient.setQueryData(journalKeys.byDate(TOMORROW), null)
+    // Fresh but stale in fact: the app's staleTime must not let this stand in for the written note.
+    queryClient.setQueryData(journalKeys.notes(21), { data: [] })
+    const notesAtRefresh: unknown[] = []
+    const invalidate = queryClient.invalidateQueries.bind(queryClient)
+    vi.spyOn(queryClient, 'invalidateQueries').mockImplementation((filters, options) => {
+      notesAtRefresh.push((queryClient.getQueryData(journalKeys.notes(21)) as { data: unknown[] }).data.length)
+      return invalidate(filters, options)
+    })
+    const { result } = renderHook(() => useCreateJournalNoteMutation(undefined, TOMORROW), { wrapper })
+    await act(async () => { await result.current.mutateAsync('x') })
+    expect(journalApi.createJournalNote).toHaveBeenCalledWith(21, 'x')
+    expect(notesAtRefresh).toEqual([1])
+    expect(queryClient.getQueryState(journalKeys.byDate(TOMORROW))?.isInvalidated).toBe(true)
   })
 
-  it('invalidates task keys after creating today when tasks were moved (movedCount > 0)', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(
-      ok({ ...mkEntry(11, TODAY), todoTaskItemIds: [4, 5], movedCount: 2, movedTaskItemIds: [4, 5] }),
+  it('does not reuse a notes fetch that started before the write', async () => {
+    const stale = deferred()
+    vi.mocked(journalApi.getJournalNotes)
+      .mockReturnValueOnce(stale.promise)
+      .mockResolvedValue(ok([{ id: 1, content: 'x' }]))
+    vi.mocked(journalApi.createJournalNote).mockResolvedValue(written())
+    const { wrapper } = setupClient()
+    const { result } = renderHook(
+      () => ({ notes: useJournalNotes(21), create: useCreateJournalNoteMutation(21, TOMORROW) }),
+      { wrapper },
     )
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: taskKeys.all }))
-    expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all })
-    await settle()
-    expect(journalApi.carryForwardJournalEntry).not.toHaveBeenCalled()
+    await act(async () => { await result.current.create.mutateAsync('x') })
+    await waitFor(() => expect(result.current.notes.data).toHaveLength(1))
+    expect(journalApi.startJournalDay).not.toHaveBeenCalled()
   })
 
-  it('invalidates task keys after creating today even when movedCount is 0 (lost carry-forward race)', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(
-      ok({ ...mkEntry(11, TODAY), todoTaskItemIds: [4, 5], movedCount: 0, movedTaskItemIds: [] }),
+  it.each([
+    ['log', () => useAddLogEntryMutation(undefined, TOMORROW), { content: 'x' }, 'createLogEntry'],
+    ['note', () => useCreateJournalNoteMutation(undefined, TOMORROW), 'x', 'createJournalNote'],
+  ] as const)('sends no %s when starting the day fails', async (_name, useHook, vars, write) => {
+    vi.mocked(journalApi.startJournalDay).mockRejectedValue(new Error('boom'))
+    const { wrapper } = setupClient()
+    const { result } = renderHook(() => useHook() as { mutate: (v: never) => void; isError: boolean }, { wrapper })
+    act(() => result.current.mutate(vars as never))
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(journalApi[write]).not.toHaveBeenCalled()
+  })
+
+  it('reports a failed write at once, without waiting for the day to be re-read', async () => {
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(21, TOMORROW))
+    vi.mocked(journalApi.createLogEntry).mockRejectedValue(new Error('boom'))
+    vi.mocked(journalApi.getJournalDay).mockResolvedValueOnce(noEntry()).mockReturnValue(deferred().promise)
+    const { wrapper } = setupClient()
+    const onError = vi.fn()
+    const { result } = renderHook(
+      () => ({ day: useEnsureJournalEntry(TOMORROW), add: useAddLogEntryMutation(undefined, TOMORROW) }),
+      { wrapper },
     )
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    await settle()
-    expect(spy).toHaveBeenCalledWith({ queryKey: taskKeys.all })
+    await waitFor(() => expect(result.current.day.isMissing).toBe(true))
+    act(() => result.current.add.mutate({ content: 'x' }, { onError }))
+    await waitFor(() => expect(onError).toHaveBeenCalled())
+    // The POST succeeded, so the day is re-read; that read is still hanging.
+    expect(journalApi.getJournalDay).toHaveBeenCalledTimes(2)
+    expect(result.current.day.error).toBeNull()
   })
 
-  it('does not invalidate task keys for a non-today create even when movedCount > 0', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(
-      ok({ ...mkEntry(13, TOMORROW), movedCount: 2, movedTaskItemIds: [4, 5] }),
+  it('sends two quick writes to the same entry', async () => {
+    vi.mocked(journalApi.startJournalDay).mockResolvedValue(started(21, TOMORROW))
+    vi.mocked(journalApi.createLogEntry).mockResolvedValue(written())
+    const { wrapper } = setupClient()
+    const { result } = renderHook(() => useAddLogEntryMutation(undefined, TOMORROW), { wrapper })
+    await act(async () => {
+      await Promise.all([result.current.mutateAsync({ content: 'a' }), result.current.mutateAsync({ content: 'b' })])
+    })
+    expect(vi.mocked(journalApi.createLogEntry).mock.calls.map(c => [c[0], c[1]])).toEqual([[21, 'a'], [21, 'b']])
+  })
+
+  it('adds a todo without starting the day, refreshes the submitted date and does not stay pending on that', async () => {
+    const create = deferred()
+    vi.mocked(sdk.postApiV1TaskItems).mockReturnValue(create.promise)
+    vi.mocked(journalApi.getJournalDay).mockResolvedValueOnce(noEntry()).mockReturnValue(deferred().promise)
+    const { wrapper, queryClient } = setupClient()
+    queryClient.setQueryData(journalKeys.byDate(YESTERDAY), null)
+    const { result, rerender } = renderHook(
+      ({ d }) => ({ day: useEnsureJournalEntry(d), add: useCreateTodoMutation(undefined, d) }),
+      { wrapper, initialProps: { d: TOMORROW } },
     )
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TOMORROW), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    await settle()
-    expect(spy).not.toHaveBeenCalledWith({ queryKey: taskKeys.all })
-    expect(vi.mocked(journalApi.createJournalEntry).mock.calls[0][0]).not.toHaveProperty('timezoneOffsetMinutes')
-  })
-
-  it('does not throw and invalidates task keys when the create response omits movedCount', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(
-      ok({ id: 14, date: TODAY, title: TODAY, todoTaskItemIds: [], logEntries: [], createdAt: '' }),
-    )
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    const { result } = renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    await settle()
-    expect(spy).toHaveBeenCalledWith({ queryKey: taskKeys.all })
-    expect(result.current.error).toBeFalsy()
-  })
-
-  it('coerces a string movedCount from the generated client types', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(
-      ok({ ...mkEntry(15, TODAY), movedCount: '3', movedTaskItemIds: [1, 2, 3] }),
-    )
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: taskKeys.all }))
-  })
-
-  it('a resolved 409 create for today refreshes journal keys, leaves task keys alone and runs the separate carry-forward', async () => {
-    vi.mocked(journalApi.getJournalEntries)
-      .mockResolvedValueOnce(ok([]))
-      .mockResolvedValue(ok([mkEntry(9, TODAY)]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(conflict409())
-    vi.mocked(journalApi.carryForwardJournalEntry).mockResolvedValue(ok({ movedCount: 0, movedTaskItemIds: [] }))
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1))
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    // A 409 never carried server-side, so the separate call runs (client-offset today, no UTC fallback)
-    await waitFor(() => expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledWith(9, -300))
-    await settle()
-    expect(spy).not.toHaveBeenCalledWith({ queryKey: taskKeys.all })
-  })
-
-  it('an existing today entry with pre-existing todos takes no create path and leaves task keys alone when carry-forward moves nothing', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([{ ...mkEntry(7, TODAY), todoTaskItemIds: [21, 22] }]))
-    vi.mocked(journalApi.carryForwardJournalEntry).mockResolvedValue(ok({ movedCount: 0, movedTaskItemIds: [] }))
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledWith(7, -300))
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    await settle()
-    expect(journalApi.createJournalEntry).not.toHaveBeenCalled()
-    expect(journalApi.carryForwardJournalEntry).toHaveBeenCalledTimes(1)
-    expect(spy).not.toHaveBeenCalledWith({ queryKey: taskKeys.all })
-  })
-
-  it('invalidates task keys after creating today even when the entry came back empty', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue(ok([]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(ok(mkEntry(12, TODAY)))
-    const { queryClient, wrapper } = setup()
-    const spy = vi.spyOn(queryClient, 'invalidateQueries')
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(spy).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    await settle()
-    expect(spy).toHaveBeenCalledWith({ queryKey: taskKeys.all })
-  })
-
-  it('does not carry after creating today (server carried inline)', async () => {
-    vi.mocked(journalApi.getJournalEntries)
-      .mockResolvedValueOnce(ok([]))
-      .mockResolvedValue(ok([mkEntry(10, TODAY)]))
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue(ok(mkEntry(10, TODAY)))
-    const { wrapper } = setup()
-    const { result } = renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(result.current.entry?.id).toBe(10))
-    await settle()
-    expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1)
-    expect(journalApi.carryForwardJournalEntry).not.toHaveBeenCalled()
+    await waitFor(() => expect(result.current.day.isMissing).toBe(true))
+    act(() => result.current.add.mutate('Buy milk'))
+    await waitFor(() => expect(sdk.postApiV1TaskItems).toHaveBeenCalled())
+    // The section stays mounted across a date change.
+    rerender({ d: YESTERDAY })
+    await act(async () => { create.resolve(ok({ id: 1 })) })
+    await waitFor(() => expect(result.current.add.isSuccess).toBe(true))
+    expect(queryClient.getQueryState(journalKeys.byDate(TOMORROW))?.isInvalidated).toBe(true)
+    expect(queryClient.getQueryState(journalKeys.byDate(YESTERDAY))?.isInvalidated).toBe(false)
+    expect(journalApi.startJournalDay).not.toHaveBeenCalled()
   })
 })
 
@@ -459,7 +486,6 @@ describe('useCreateTodoMutation', () => {
   it('calls postApiV1TaskItems with title and journalDate', async () => {
     vi.mocked(sdk.postApiV1TaskItems).mockResolvedValue({ data: { id: 1, title: 'Buy milk' }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useCreateTodoMutation(10, '2026-05-28'), { wrapper: makeWrapper() })
     act(() => { result.current.mutate('Buy milk') })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -471,7 +497,6 @@ describe('useCreateTodoMutation', () => {
   it('never sends projectId in the create body', async () => {
     vi.mocked(sdk.postApiV1TaskItems).mockResolvedValue({ data: { id: 1, title: 'Buy milk' }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useCreateTodoMutation(10, '2026-05-28'), { wrapper: makeWrapper() })
     act(() => { result.current.mutate('Buy milk') })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -485,7 +510,6 @@ describe('useToggleTodoMutation', () => {
   it('calls patchApiV1TaskItemsById with done=true (status completed)', async () => {
     vi.mocked(sdk.patchApiV1TaskItemsById).mockResolvedValue({ data: { id: 1 }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useToggleTodoMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ id: 1, done: true }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -502,7 +526,6 @@ describe('useToggleTodoMutation', () => {
     vi.mocked(usePrefs).mockReturnValue({ autoCompleteParentWhenChildrenDone: false } as never)
     vi.mocked(sdk.patchApiV1TaskItemsById).mockResolvedValue({ data: { id: 1 }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useToggleTodoMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ id: 1, done: true }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -517,7 +540,6 @@ describe('useToggleTodoMutation', () => {
   it('calls patchApiV1TaskItemsById with done=false (status todo)', async () => {
     vi.mocked(sdk.patchApiV1TaskItemsById).mockResolvedValue({ data: { id: 2 }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useToggleTodoMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ id: 2, done: false }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -534,7 +556,6 @@ describe('useToggleTodoMutation', () => {
     vi.mocked(usePrefs).mockReturnValue({ autoCompleteParentWhenChildrenDone: true } as never)
     vi.mocked(sdk.patchApiV1TaskItemsById).mockResolvedValue({ data: { id: 3 }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useToggleTodoMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ id: 3, done: true, autoCompleteParentWhenChildrenDone: false }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -552,7 +573,6 @@ describe('useEditTodoMutation', () => {
   it('calls patchApiV1TaskItemsById with updated title', async () => {
     vi.mocked(sdk.patchApiV1TaskItemsById).mockResolvedValue({ data: { id: 3 }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useEditTodoMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ id: 3, title: 'New title' }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -564,7 +584,6 @@ describe('useEditTodoMutation', () => {
   it('sends a PATCH body of exactly { title }, so a rename cannot touch any other field', async () => {
     vi.mocked(sdk.patchApiV1TaskItemsById).mockResolvedValue({ data: { id: 3 }, response: new Response() } as never)
     vi.mocked(journalApi.getJournalTodos).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useEditTodoMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ id: 3, title: 'New title' }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -612,7 +631,6 @@ describe('useAddLogEntryMutation', () => {
 
   it('calls createLogEntry with entryId and content', async () => {
     vi.mocked(journalApi.createLogEntry).mockResolvedValue({ data: { id: 1, content: 'did work', journalEntryId: 10, createdAt: '', linkedTaskDeleted: false }, response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useAddLogEntryMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ content: 'did work' }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -621,7 +639,6 @@ describe('useAddLogEntryMutation', () => {
 
   it('passes taskItemId to createLogEntry when provided', async () => {
     vi.mocked(journalApi.createLogEntry).mockResolvedValue({ data: { id: 2, content: 'linked work', journalEntryId: 10, createdAt: '', linkedTaskDeleted: false }, response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useAddLogEntryMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ content: 'linked work', taskItemId: 42 }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -630,7 +647,6 @@ describe('useAddLogEntryMutation', () => {
 
   it('passes taskItemId null to createLogEntry when explicitly set to null', async () => {
     vi.mocked(journalApi.createLogEntry).mockResolvedValue({ data: { id: 3, content: 'test', journalEntryId: 10, createdAt: '', linkedTaskDeleted: false }, response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useAddLogEntryMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ content: 'test', taskItemId: null }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -644,7 +660,6 @@ describe('useUpdateLogEntryMutation', () => {
   it('calls updateLogEntry with entryId, logId, content, and taskItemId', async () => {
     const mockUpdated = { id: 5, content: 'updated work', journalEntryId: 10, createdAt: '', linkedTaskDeleted: false, taskItemId: 7, linkedTaskTitle: 'Some Task' }
     vi.mocked(journalApi.updateLogEntry).mockResolvedValue({ data: mockUpdated } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useUpdateLogEntryMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate({ id: 5, content: 'updated work', taskItemId: 7 }) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -654,7 +669,6 @@ describe('useUpdateLogEntryMutation', () => {
   it('invalidates journalKeys.all on success', async () => {
     const mockUpdated = { id: 5, content: 'updated work', journalEntryId: 10, createdAt: '', linkedTaskDeleted: false }
     vi.mocked(journalApi.updateLogEntry).mockResolvedValue({ data: mockUpdated } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries')
     const wrapper = ({ children }: { children: React.ReactNode }) =>
@@ -677,7 +691,7 @@ describe('useUpdateLogEntryMutation', () => {
 
     function setup() {
       const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-      queryClient.setQueryData(journalKeys.all, { data: entries })
+      entries.forEach(e => queryClient.setQueryData(journalKeys.byDate(e.date), e))
       // A sibling query under the same prefix with a different shape must not be touched.
       queryClient.setQueryData(journalKeys.notes(10), { data: [{ id: 10, content: 'note' }] })
       const wrapper = ({ children }: { children: React.ReactNode }) =>
@@ -687,8 +701,8 @@ describe('useUpdateLogEntryMutation', () => {
     }
 
     const cachedLog = (qc: QueryClient, logId: number, entryId = 10) =>
-      (qc.getQueryData(journalKeys.all) as { data: typeof entries }).data
-        .find(e => e.id === entryId)!.logEntries.find(l => l.id === logId)!
+      (qc.getQueryData(journalKeys.byDate(entries.find(e => e.id === entryId)!.date)) as (typeof entries)[number])
+        .logEntries.find(l => l.id === logId)!
 
     function deferred() {
       let resolve!: (v: unknown) => void
@@ -731,7 +745,6 @@ describe('useUpdateLogEntryMutation', () => {
     it('rolls back on error', async () => {
       const { queryClient, wrapper } = setup()
       vi.mocked(journalApi.updateLogEntry).mockRejectedValue(new Error('boom'))
-      vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: entries, response: new Response() } as never)
       const { result } = renderHook(() => useUpdateLogEntryMutation(10), { wrapper })
       act(() => { result.current.mutate({ id: 5, content: 'edited', taskItemId: 8 }) })
       await waitFor(() => expect(result.current.isError).toBe(true))
@@ -742,7 +755,6 @@ describe('useUpdateLogEntryMutation', () => {
     it('invalidates journalKeys.all on settle', async () => {
       const { wrapper, invalidateSpy } = setup()
       vi.mocked(journalApi.updateLogEntry).mockResolvedValue({ data: {} } as never)
-      vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: entries, response: new Response() } as never)
       const { result } = renderHook(() => useUpdateLogEntryMutation(10), { wrapper })
       act(() => { result.current.mutate({ id: 5, content: 'edited', taskItemId: null }) })
       await waitFor(() => expect(result.current.isSuccess).toBe(true))
@@ -756,7 +768,6 @@ describe('useUpdateLogEntryMutation', () => {
       vi.mocked(journalApi.updateLogEntry)
         .mockReturnValueOnce(first.promise as never)
         .mockReturnValueOnce(second.promise as never)
-      vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: entries, response: new Response() } as never)
       const { result } = renderHook(
         () => ({ a: useUpdateLogEntryMutation(10), b: useUpdateLogEntryMutation(10) }),
         { wrapper },
@@ -783,7 +794,6 @@ describe('useUpdateLogEntryMutation', () => {
       vi.mocked(journalApi.updateLogEntry)
         .mockReturnValueOnce(first.promise as never)
         .mockReturnValueOnce(second.promise as never)
-      vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: entries, response: new Response() } as never)
       const { result } = renderHook(
         () => ({ a: useUpdateLogEntryMutation(10), b: useUpdateLogEntryMutation(10) }),
         { wrapper },
@@ -807,7 +817,6 @@ describe('useUpdateLogEntryMutation', () => {
       vi.mocked(journalApi.updateLogEntry)
         .mockReturnValueOnce(first.promise as never)
         .mockReturnValueOnce(second.promise as never)
-      vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: entries, response: new Response() } as never)
       const { result } = renderHook(
         () => ({ a: useUpdateLogEntryMutation(10), b: useUpdateLogEntryMutation(10) }),
         { wrapper },
@@ -834,7 +843,6 @@ describe('useDeleteLogEntryMutation', () => {
 
   it('calls deleteLogEntry with entryId and logId', async () => {
     vi.mocked(journalApi.deleteLogEntry).mockResolvedValue({ data: undefined, response: new Response() } as never)
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
     const { result } = renderHook(() => useDeleteLogEntryMutation(10), { wrapper: makeWrapper() })
     act(() => { result.current.mutate(99) })
     await waitFor(() => expect(result.current.isSuccess || result.current.isError).toBe(true))
@@ -881,78 +889,5 @@ describe('yesterdayOf', () => {
 
   it('crosses month boundary correctly', () => {
     expect(yesterdayOf('2026-06-01')).toBe('2026-05-31')
-  })
-})
-
-describe('useEnsureJournalEntry failure handling (#232)', () => {
-  const TODAY = '2026-06-10'
-  const TOMORROW = '2026-06-11'
-  const mkEntry = (id: number, date: string) =>
-    ({ id, date, title: date, todoTaskItemIds: [], logEntries: [], createdAt: '', summary: null, updatedAt: null, movedCount: 0, movedTaskItemIds: [] as number[] })
-  const settle = () => act(async () => { await new Promise(r => setTimeout(r, 50)) })
-
-  function setup() {
-    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
-    const wrapper = ({ children }: { children: React.ReactNode }) =>
-      createElement(QueryClientProvider, { client: queryClient }, children)
-    return { invalidate, wrapper }
-  }
-
-  beforeEach(() => {
-    vi.clearAllMocks()
-    vi.useFakeTimers({ toFake: ['Date'] })
-    vi.setSystemTime(new Date(2026, 5, 10, 12, 0, 0))
-    vi.spyOn(Date.prototype, 'getTimezoneOffset').mockReturnValue(300)
-    vi.mocked(journalApi.carryForwardJournalEntry).mockResolvedValue({ data: { movedCount: 0, movedTaskItemIds: [] }, response: new Response() } as never)
-  })
-
-  afterEach(() => {
-    vi.restoreAllMocks()
-    vi.useRealTimers()
-  })
-
-  it('still attempts to create the entry when the lookup fails with a 5xx', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockRejectedValue({ message: 'boom' })
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue({ data: mkEntry(1, TOMORROW), response: new Response() } as never)
-    const { wrapper } = setup()
-    renderHook(() => useEnsureJournalEntry(TOMORROW), { wrapper })
-    await waitFor(() => expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1))
-    await settle()
-    expect(journalApi.createJournalEntry).toHaveBeenCalledTimes(1)
-  })
-
-  it('treats a 409 on create as "already exists": refreshes journal keys but is not an inline carry', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue({ error: { message: 'exists' }, response: { ok: false, status: 409 } } as never)
-    const { wrapper, invalidate } = setup()
-    renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    expect(vi.mocked(journalApi.createJournalEntry).mock.calls[0][0]).toMatchObject({ date: TODAY, timezoneOffsetMinutes: -300 })
-    expect(vi.mocked(journalApi.createJournalEntry).mock.calls[0][1]).toEqual({ throwOnError: false })
-    await settle()
-    // The 409 did not carry server-side, so tasks are not refreshed here
-    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: taskKeys.all })
-  })
-
-  it('409 for a non-today date sends no offset and does not invalidate tasks', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue({ error: { message: 'exists' }, response: { ok: false, status: 409 } } as never)
-    const { wrapper, invalidate } = setup()
-    renderHook(() => useEnsureJournalEntry(TOMORROW), { wrapper })
-    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    expect(vi.mocked(journalApi.createJournalEntry).mock.calls[0][0]).not.toHaveProperty('timezoneOffsetMinutes')
-    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: taskKeys.all })
-  })
-
-  it('a 500 on create takes the error path: journal refreshed, tasks untouched, no carry marker', async () => {
-    vi.mocked(journalApi.getJournalEntries).mockResolvedValue({ data: [], response: new Response() } as never)
-    vi.mocked(journalApi.createJournalEntry).mockResolvedValue({ error: { message: 'boom' }, response: { ok: false, status: 500 } } as never)
-    const { wrapper, invalidate } = setup()
-    const { result } = renderHook(() => useEnsureJournalEntry(TODAY), { wrapper })
-    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
-    await settle()
-    expect(invalidate).not.toHaveBeenCalledWith({ queryKey: taskKeys.all })
-    expect(result.current.error).toEqual({ message: 'boom' })
   })
 })

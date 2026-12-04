@@ -912,6 +912,11 @@
   font-size: 14px;
 }
 .j-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
   margin: 0 0 12px;
   padding: 10px 14px;
   border-radius: var(--radius-sm);
@@ -919,6 +924,14 @@
   color: var(--danger-ink);
   font-size: 13px;
 }
+.journal-page .j-retry {
+  padding: 4px 12px;
+  border: 1px solid var(--danger-ink);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--danger-ink);
+}
+.journal-page .j-retry:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .j-notify {
   margin: 0 0 12px;
   padding: 10px 14px;
@@ -1400,6 +1413,13 @@
 
   /* Note Save / Cancel: 44px hit areas, 16px apart (the base .note-actions gap). */
   .journal-page .note-actions button {
+    min-width: var(--tap-min);
+    min-height: var(--tap-min);
+    touch-action: manipulation;
+  }
+
+  /* Load-error Retry: 44px hit area. */
+  .journal-page .j-retry {
     min-width: var(--tap-min);
     min-height: var(--tap-min);
     touch-action: manipulation;

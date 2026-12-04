@@ -212,13 +212,12 @@ describe('useEnsureJournalEntry on today', () => {
       .mockRejectedValueOnce(new Error('first'))
       .mockRejectedValueOnce(new Error('second'))
       .mockResolvedValue(started(7, TODAY))
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(noEntry())
     const { wrapper } = setupClient()
     const { result } = renderDay(wrapper, TODAY)
     await waitFor(() => expect(result.current.error?.message).toBe('first'))
     await settle()
     expect(journalApi.startJournalDay).toHaveBeenCalledTimes(1)
-    expect(result.current.entry).toBeUndefined()
-    expect(result.current.isMissing).toBe(false)
 
     act(() => result.current.retry())
     await waitFor(() => expect(result.current.error?.message).toBe('second'))
@@ -226,7 +225,21 @@ describe('useEnsureJournalEntry on today', () => {
     await waitFor(() => expect(result.current.entry?.id).toBe(7))
     expect(result.current.error).toBeNull()
     expect(journalApi.startJournalDay).toHaveBeenCalledTimes(3)
-    expect(journalApi.getJournalDay).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['its entry', ok(mkEntry(7, TODAY)), 7, false],
+    ['an empty day', noEntry(), undefined, true],
+  ])('reads %s after a failed start with nothing cached, with the error still reported', async (_name, read, id, missing) => {
+    vi.mocked(journalApi.startJournalDay).mockRejectedValue(new Error('boom'))
+    vi.mocked(journalApi.getJournalDay).mockResolvedValue(read)
+    const { wrapper } = setupClient()
+    const { result } = renderDay(wrapper, TODAY)
+    await waitFor(() => expect(journalApi.getJournalDay).toHaveBeenCalledWith(TODAY, -300))
+    await waitFor(() => expect(result.current.isLoading).toBe(false))
+    expect(result.current.entry?.id).toBe(id)
+    expect(result.current.isMissing).toBe(missing)
+    expect(result.current.error?.message).toBe('boom')
   })
 
   it.each([
@@ -486,6 +499,26 @@ describe('first write on a day with no entry', () => {
     expect(queryClient.getQueryState(journalKeys.byDate(TOMORROW))?.isInvalidated).toBe(true)
     expect(queryClient.getQueryState(journalKeys.byDate(YESTERDAY))?.isInvalidated).toBe(false)
     expect(journalApi.startJournalDay).not.toHaveBeenCalled()
+  })
+
+  it('re-reads the todos for a todo submitted before the new entry was known, even mid-read', async () => {
+    const create = deferred()
+    vi.mocked(sdk.postApiV1TaskItems).mockReturnValue(create.promise)
+    // The first read of the new entry's todos started before this task was saved, and is still in flight.
+    vi.mocked(journalApi.getJournalTodos)
+      .mockReturnValueOnce(deferred().promise)
+      .mockResolvedValue(ok([{ id: 1 }, { id: 2 }]))
+    const { wrapper } = setupClient()
+    const { result, rerender } = renderHook(
+      ({ id }: { id: number | undefined }) => ({ todos: useJournalTodos(id), add: useCreateTodoMutation(id, TOMORROW) }),
+      { wrapper, initialProps: { id: undefined as number | undefined } },
+    )
+    act(() => result.current.add.mutate('second'))
+    await waitFor(() => expect(sdk.postApiV1TaskItems).toHaveBeenCalled())
+    rerender({ id: 21 })
+    await waitFor(() => expect(journalApi.getJournalTodos).toHaveBeenCalledTimes(1))
+    await act(async () => { create.resolve(ok({ id: 2 })) })
+    await waitFor(() => expect(result.current.todos.data?.data).toHaveLength(2))
   })
 })
 

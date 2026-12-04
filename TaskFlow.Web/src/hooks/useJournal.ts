@@ -99,6 +99,8 @@ export function useEnsureJournalEntry(isoDate: string) {
       const entry = await startDay(qc, isoDate, () => {
         wroteMeanwhile = qc.getQueryState(dayKey)?.isInvalidated === true
       })
+      // A read left over from a failed start must not land on top of this entry.
+      await qc.cancelQueries({ queryKey: dayKey })
       qc.setQueryData(dayKey, entry)
       if (wroteMeanwhile) void qc.invalidateQueries({ queryKey: dayKey })
       return entry
@@ -120,9 +122,9 @@ export function useEnsureJournalEntry(isoDate: string) {
       return res.data as JournalEntryResponseDto
     },
     staleTime: 30_000,
-    // Today is never read before its POST has settled. After a failed POST, cached content must still follow
-    // invalidations (a disabled query ignores them), so reading is allowed when something is cached.
-    enabled: !isToday || start.isSuccess || (start.isError && qc.getQueryData(dayKey) !== undefined),
+    // Today is never read before its POST has settled. A failed POST must not hide a readable day, and cached
+    // content must still follow invalidations (a disabled query ignores them).
+    enabled: !isToday || start.isSuccess || start.isError,
   })
 
   const startError = isToday ? start.error : null
@@ -226,7 +228,14 @@ export function useCreateTodoMutation(entryId: number | undefined, isoDate: stri
     onSuccess: (_data, _title, ctx) => {
       // The server creates the day's entry if it had none.
       void qc.invalidateQueries({ queryKey: journalKeys.byDate(ctx.date) })
-      if (ctx.entryId != null) void qc.invalidateQueries({ queryKey: journalKeys.todos(ctx.entryId) })
+      if (ctx.entryId != null) {
+        void qc.invalidateQueries({ queryKey: journalKeys.todos(ctx.entryId) })
+      } else {
+        // The entry's id was unknown at submit, so its todos may have been read, or be being read, without this
+        // task. Cancel first: an invalidation would reuse a first fetch still in flight.
+        const todoLists = { queryKey: journalKeys.all, predicate: (q: { queryKey: QueryKey }) => q.queryKey[2] === 'todos' }
+        void qc.cancelQueries(todoLists).then(() => qc.invalidateQueries(todoLists))
+      }
       void qc.invalidateQueries({ queryKey: taskKeys.all })
     },
   })

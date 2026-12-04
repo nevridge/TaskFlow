@@ -12,6 +12,10 @@ const updateNoteMutate = vi.fn()
 vi.mock('@/api/journal', async importOriginal => ({
   ...(await importOriginal<typeof import('@/api/journal')>()),
   deleteJournalNote: vi.fn(() => Promise.resolve({})),
+  getJournalDay: vi.fn(),
+  startJournalDay: vi.fn(),
+  getJournalNotes: vi.fn(),
+  createJournalNote: vi.fn(),
 }))
 
 vi.mock('@/hooks/useJournal', () => ({
@@ -26,7 +30,7 @@ vi.mock('@/hooks/useJournal', () => ({
 }))
 
 import { useJournalNotes, useCreateJournalNoteMutation } from '@/hooks/useJournal'
-import { deleteJournalNote } from '@/api/journal'
+import { createJournalNote, deleteJournalNote, getJournalDay, getJournalNotes, startJournalDay } from '@/api/journal'
 import { NotesSection } from './NotesSection'
 
 const note1: JournalNoteResponseDto = {
@@ -295,5 +299,85 @@ describe('NotesSection', () => {
     renderSection(ref)
     ref.current?.focusNewNote()
     expect(document.activeElement).toBe(screen.getByPlaceholderText(/add a note/i))
+  })
+})
+
+describe('NotesSection first note on a day with no entry', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    createNoteMutate.mockReset()
+    vi.mocked(useJournalNotes).mockReturnValue({ data: [], isLoading: false } as never)
+  })
+
+  it('shows an inline alert with the restored draft when the save fails, and clears it on resubmit', async () => {
+    createNoteMutate.mockImplementationOnce((_text, opts) => {
+      setTimeout(() => act(() => opts.onError()), 0)
+    })
+    render(<NotesSection entryId={undefined} isoDate="2999-01-04" />)
+    const input = screen.getByPlaceholderText(/add a note/i)
+    await userEvent.type(input, 'First note{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save. Please try again.")
+    expect(input).toHaveValue('First note')
+
+    await userEvent.type(input, '{Enter}')
+    expect(createNoteMutate).toHaveBeenCalledTimes(2)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('adds no inline alert when the day already has an entry', async () => {
+    createNoteMutate.mockImplementation((_text, opts) => {
+      setTimeout(() => act(() => opts.onError()), 0)
+    })
+    renderSection()
+    const input = screen.getByPlaceholderText(/add a note/i)
+    await userEvent.type(input, 'Another{Enter}')
+    await waitFor(() => expect(input).toHaveValue('Another'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})
+
+// Feeds the section from the real hooks, as the page does, so a saved note comes back from the cache.
+describe('NotesSection resubmitting a failed first note', () => {
+  const FUTURE = '2999-01-04'
+  const saved: JournalNoteResponseDto = { id: 1, content: 'First note', journalEntryId: 21, createdAt: '2999-01-04T09:00:00Z' }
+  let actual: typeof import('@/hooks/useJournal')
+
+  function DaySection() {
+    const { entry, isMissing } = actual.useEnsureJournalEntry(FUTURE)
+    if (!entry && !isMissing) return null
+    return <NotesSection entryId={entry?.id} isoDate={FUTURE} />
+  }
+
+  beforeEach(async () => {
+    vi.resetAllMocks()
+    actual = await vi.importActual<typeof import('@/hooks/useJournal')>('@/hooks/useJournal')
+    vi.mocked(useJournalNotes).mockImplementation(actual.useJournalNotes)
+    vi.mocked(useCreateJournalNoteMutation).mockImplementation(actual.useCreateJournalNoteMutation)
+    let written = false
+    vi.mocked(getJournalDay).mockImplementation((() => Promise.resolve(
+      written ? { data: { id: 21, date: FUTURE, logEntries: [] }, response: { status: 200 } } : { error: {}, response: { status: 404 } },
+    )) as never)
+    vi.mocked(startJournalDay)
+      .mockRejectedValueOnce(new Error('boom'))
+      .mockResolvedValue({ data: { entry: { id: 21 } } } as never)
+    vi.mocked(createJournalNote).mockImplementation((() => { written = true; return Promise.resolve({ data: saved }) }) as never)
+    vi.mocked(getJournalNotes).mockImplementation((() => Promise.resolve({ data: written ? [saved] : [] })) as never)
+  })
+
+  it('leaves one copy of the note, in the list and not in the draft', async () => {
+    render(<DaySection />)
+    const input = await screen.findByPlaceholderText(/add a note/i)
+    await userEvent.type(input, 'First note{Enter}')
+    expect(await screen.findByRole('alert')).toHaveTextContent("Couldn't save. Please try again.")
+    expect(input).toHaveValue('First note')
+
+    await userEvent.type(input, '{Enter}')
+    expect(await screen.findByRole('button', { name: 'First note' })).toBeInTheDocument()
+    await waitFor(() => expect(input).toBeEnabled())
+    expect(input).toHaveValue('')
+    expect(screen.getAllByRole('button', { name: 'First note' })).toHaveLength(1)
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(createJournalNote).toHaveBeenCalledTimes(1)
+    expect(createJournalNote).toHaveBeenCalledWith(21, 'First note')
   })
 })

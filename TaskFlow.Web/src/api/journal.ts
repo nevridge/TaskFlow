@@ -20,18 +20,17 @@ export type JournalEntryResponseDto = {
   updatedAt?: string | null
   todoTaskItemIds: number[]
   logEntries: JournalLogEntryResponseDto[]
+  movedCount?: number
+  movedTaskItemIds?: number[]
+}
+
+/** The POST by-date response: the day's entry plus what starting it did. */
+export type JournalDayResponseDto = {
+  entry: JournalEntryResponseDto
+  started: boolean
   movedCount: number
   movedTaskItemIds: number[]
 }
-
-export type CreateJournalEntryDto = {
-  title: string
-  date: string
-  summary?: string
-  timezoneOffsetMinutes?: number
-}
-
-export type CarryForwardResponseDto = { movedCount: number; movedTaskItemIds: number[] }
 
 export type UpdateJournalEntryDto = {
   title: string
@@ -72,14 +71,16 @@ export const getJournalEntries = (timezoneOffsetMinutes?: number) =>
     { url: '/api/v1/JournalEntries', ...offsetQuery(timezoneOffsetMinutes) },
   )
 
-export const createJournalEntry = <T extends boolean = true>(body: CreateJournalEntryDto, opts?: { throwOnError?: T }) =>
-  client.post<{ 201: JournalEntryResponseDto }, unknown, T>(
-    { url: '/api/v1/JournalEntries', body, headers: J, ...opts },
+/** Reads one day without creating it. Resolves on HTTP errors so the caller can read the status (404 = no entry). */
+export const getJournalDay = (date: string, timezoneOffsetMinutes: number) =>
+  client.get<{ 200: JournalEntryResponseDto }, unknown, false>(
+    { url: '/api/v1/JournalEntries/by-date/{date}', path: { date }, query: { timezoneOffsetMinutes }, throwOnError: false },
   )
 
-export const carryForwardJournalEntry = (id: number, timezoneOffsetMinutes?: number) =>
-  client.post<{ 200: CarryForwardResponseDto }, unknown, true>(
-    { url: '/api/v1/JournalEntries/{id}/carry-forward', path: { id }, body: { timezoneOffsetMinutes }, headers: J },
+/** Gets or creates the day's entry; the server carries incomplete tasks only when the date is the user's today. */
+export const startJournalDay = (date: string, timezoneOffsetMinutes: number) =>
+  client.post<{ 200: JournalDayResponseDto; 201: JournalDayResponseDto }, unknown, true>(
+    { url: '/api/v1/JournalEntries/by-date/{date}', path: { date }, body: { timezoneOffsetMinutes }, headers: J, ...THROW },
   )
 
 export const updateJournalEntry = (id: number, body: UpdateJournalEntryDto) =>

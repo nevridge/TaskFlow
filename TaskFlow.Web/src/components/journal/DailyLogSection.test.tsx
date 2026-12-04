@@ -624,3 +624,21 @@ describe('DailyLogSection', () => {
     })
   })
 })
+
+describe('DailyLogSection save errors', () => {
+  // Braces matter: a returned mock would be run by Vitest as a cleanup hook.
+  beforeEach(() => {
+    addLogMutate.mockReset()
+  })
+
+  it('adds no inline alert when the day already has an entry', async () => {
+    addLogMutate.mockImplementation((_vars, opts) => {
+      setTimeout(() => act(() => opts.onError()), 0)
+    })
+    renderSection([])
+    const input = screen.getByPlaceholderText(/what did you just work on/i)
+    await userEvent.type(input, 'Another{Enter}')
+    await vi.waitFor(() => expect(input).toHaveValue('Another'))
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+})

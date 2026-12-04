@@ -1,10 +1,9 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
 import {
-  getJournalEntries,
-  createJournalEntry,
-  carryForwardJournalEntry,
+  getJournalDay,
+  startJournalDay,
   getJournalTodos,
   removeJournalTodo,
   createLogEntry,
@@ -34,21 +33,13 @@ import { journalKeys } from '@/hooks/journalKeys'
 import { filterPending, usePendingDeleteIds } from '@/hooks/useUndoableDelete'
 import { isBlocked, mapCachedTask, withBlockedCompleted } from '@/lib/task-status'
 import type { BlockableFields } from '@/lib/task-status'
-import { addDays, formatEntryTitle, getTimezoneOffsetMinutes, todayISO } from '@/lib/journal-utils'
+import { addDays, getTimezoneOffsetMinutes, todayISO } from '@/lib/journal-utils'
 import { usePrefs } from '@/context/usePrefs'
 
 // Re-exported so existing imports from '@/hooks/useJournal' keep working.
 export { journalKeys }
 
 // ─── Queries ─────────────────────────────────────────────────────────────────
-
-export function useJournalEntries() {
-  return useQuery({
-    queryKey: journalKeys.all,
-    queryFn: () => getJournalEntries(getTimezoneOffsetMinutes()),
-    staleTime: 30_000,
-  })
-}
 
 /** Hides tasks whose Tasks-page delete is still inside the undo window (top-level and subtasks). */
 export function useJournalTodos(entryId: number | undefined) {
@@ -72,108 +63,128 @@ export function useJournalTodos(entryId: number | undefined) {
 }
 
 /**
- * Finds the journal entry for a given ISO date. If none exists after the
- * entries query settles, auto-creates one with the date as the title.
+ * Gets or creates a day's entry (the server carries tasks forward only into the user's today). For today the
+ * journal and task caches are refreshed after every success: a lost race reports nothing moved although
+ * another request moved the tasks. `onPosted` runs after the POST and before that refresh.
+ */
+async function startDay(qc: QueryClient, date: string, onPosted?: () => void): Promise<JournalEntryResponseDto> {
+  // The offset is evaluated at call time (not render) so it stays correct across midnight.
+  const res = await startJournalDay(date, getTimezoneOffsetMinutes())
+  onPosted?.()
+  if (date === todayISO()) {
+    await qc.cancelQueries({ queryKey: journalKeys.all })
+    qc.invalidateQueries({ queryKey: journalKeys.all })
+    qc.invalidateQueries({ queryKey: taskKeys.all })
+  }
+  return res.data.entry
+}
+
+/**
+ * The journal entry for a given ISO date. Today is started (POST) once per date view, then read with GET;
+ * any other date is only read, so viewing it never creates it.
  */
 export function useEnsureJournalEntry(isoDate: string) {
-  const entriesQuery = useJournalEntries()
   const qc = useQueryClient()
-  const attemptedRef = useRef<string | null>(null)
+  const isToday = isoDate === todayISO()
+  const dayKey = journalKeys.byDate(isoDate)
 
-  const entries = (entriesQuery.data?.data as JournalEntryResponseDto[] | undefined) ?? []
-  const entry = entries.find(e => e.date === isoDate)
-
-  const carriedRef = useRef<string | null>(null)
-  const viewedRef = useRef<string | null>(null)
-
-  const { mutate: createEntry, isPending: isCreating, error: createError } = useMutation({
-    mutationFn: async (date: string) => {
-      // Evaluated at call time (not render) so it stays correct across midnight.
-      // Only today's entry carries tasks forward; other dates never send an offset.
-      const isToday = date === todayISO()
-      const res = await createJournalEntry(
-        {
-          title: formatEntryTitle(date),
-          date,
-          ...(isToday ? { timezoneOffsetMinutes: getTimezoneOffsetMinutes() } : {}),
-        },
-        { throwOnError: false },
-      )
-      // 409 means another client created the entry first: treat it like success. The 409 body has no
-      // status field, so the status comes from the response. Other failures reject so onError runs.
-      if (res.response?.status !== 409 && res.error !== undefined) throw res.error
-      // A 409 returns before the server's carry-forward, so it never counts as an inline carry.
-      return { res, date, carriedInline: isToday && res.response?.status !== 409 }
+  // A query rather than an effect, so one POST is shared per date view (StrictMode included). Its key stays
+  // outside the ['journal'] prefix: an invalidation there must never POST again.
+  const start = useQuery({
+    queryKey: ['journal-start', isoDate],
+    queryFn: async () => {
+      // A cached day stays writable during the POST. A write that landed meanwhile invalidated the day and may be
+      // missing from this response, so the invalidation is repeated: setQueryData would otherwise mark it fresh.
+      let wroteMeanwhile = false
+      const entry = await startDay(qc, isoDate, () => {
+        wroteMeanwhile = qc.getQueryState(dayKey)?.isInvalidated === true
+      })
+      // A read left over from a failed start must not land on top of this entry.
+      await qc.cancelQueries({ queryKey: dayKey })
+      qc.setQueryData(dayKey, entry)
+      if (wroteMeanwhile) void qc.invalidateQueries({ queryKey: dayKey })
+      return entry
     },
-    onSuccess: ({ date, carriedInline }) => {
-      // The server carried inline for today, so no separate carry-forward call is needed.
-      if (carriedInline) carriedRef.current = date
-      // Always refresh tasks after an inline carry: a lost race reports movedCount 0 although another
-      // request moved the tasks.
-      if (carriedInline) qc.invalidateQueries({ queryKey: taskKeys.all })
-      return qc.invalidateQueries({ queryKey: journalKeys.all })
-    },
-    // 409 (another client created it first): refetch so the entry appears.
-    onError: () => qc.invalidateQueries({ queryKey: journalKeys.all }),
+    enabled: isToday,
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
   })
 
-  const { mutate: carryForward } = useMutation({
-    mutationFn: ({ id }: { id: number }) =>
-      carryForwardJournalEntry(id, getTimezoneOffsetMinutes()),
-    onSuccess: (res) => {
-      const moved = Number(res.data?.movedCount ?? 0)
-      qc.invalidateQueries({ queryKey: journalKeys.all })
-      if (moved > 0) qc.invalidateQueries({ queryKey: taskKeys.all })
+  const day = useQuery({
+    queryKey: dayKey,
+    queryFn: async (): Promise<JournalEntryResponseDto | null> => {
+      const res = await getJournalDay(isoDate, getTimezoneOffsetMinutes())
+      if (res.response?.status === 404) return null
+      if (res.error !== undefined) throw res.error
+      return res.data as JournalEntryResponseDto
     },
-    // Fail silently: no retry. carriedRef stays set for this page session.
+    staleTime: 30_000,
+    // Today is never read before its POST has settled. A failed POST must not hide a readable day, and cached
+    // content must still follow invalidations (a disabled query ignores them).
+    enabled: !isToday || start.isSuccess || start.isError,
   })
 
-  useEffect(() => {
-    // A failed lookup still falls through to create: the server answers 409 if the entry exists.
-    if (entriesQuery.isLoading) return
-    if (entry) return
-    if (attemptedRef.current === isoDate) return
-    attemptedRef.current = isoDate
-    createEntry(isoDate)
-  }, [entriesQuery.isLoading, entry, isoDate, createEntry])
-
-  const entryId = entry?.id
-  useEffect(() => {
-    // A date change counts as a new load.
-    if (viewedRef.current !== isoDate) {
-      viewedRef.current = isoDate
-      carriedRef.current = null
-    }
-    if (entriesQuery.isLoading || entriesQuery.isError) return
-    if (entryId == null) return
-    if (isoDate !== todayISO()) return
-    if (carriedRef.current === isoDate) return
-    carriedRef.current = isoDate
-    carryForward({ id: entryId })
-  }, [entriesQuery.isLoading, entriesQuery.isError, entryId, isoDate, carryForward])
+  const startError = isToday ? start.error : null
+  const startFailed = isToday && start.isError
+  const retry = () => { void (startFailed ? start.refetch() : day.refetch()) }
 
   return {
-    entry,
-    isLoading: entriesQuery.isLoading || isCreating,
-    error: entriesQuery.error ?? createError,
+    entry: day.data ?? undefined,
+    isMissing: day.data === null,
+    isLoading: (isToday && start.isLoading) || day.isLoading,
+    error: startError ?? day.error,
+    retry,
   }
 }
 
 // ─── Journal notes queries and mutations ─────────────────────────────────────
 
-export function useJournalNotes(entryId: number) {
+const notesQuery = (entryId: number) => ({
+  queryKey: journalKeys.notes(entryId),
+  queryFn: () => getJournalNotes(entryId),
+})
+
+export function useJournalNotes(entryId: number | undefined) {
   return useQuery({
-    queryKey: journalKeys.notes(entryId),
-    queryFn: () => getJournalNotes(entryId),
+    ...notesQuery(entryId ?? 0),
+    enabled: entryId != null,
     select: (res) => (res.data as JournalNoteResponseDto[] | undefined) ?? [],
   })
 }
 
-export function useCreateJournalNoteMutation(entryId: number) {
+/** The entry to write to; a day with no entry yet gets one first. */
+async function writableEntryId(qc: QueryClient, entryId: number | undefined, isoDate: string | undefined) {
+  if (entryId != null) return entryId
+  if (isoDate === undefined) throw new Error('A date is needed to create the journal entry.')
+  return (await startDay(qc, isoDate)).id
+}
+
+export function useCreateJournalNoteMutation(entryId: number | undefined, isoDate?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (content: string) => createJournalNote(entryId, content),
-    onSuccess: () => qc.invalidateQueries({ queryKey: journalKeys.notes(entryId) }),
+    // Captured at submit: the entry can appear while the write is still in flight.
+    onMutate: () => ({ hadEntry: entryId != null, date: isoDate }),
+    mutationFn: async (content: string) => {
+      const id = await writableEntryId(qc, entryId, isoDate)
+      await createJournalNote(id, content)
+      return id
+    },
+    onSuccess: async (writtenId, _content, ctx) => {
+      const query = notesQuery(writtenId)
+      // A fetch started before the write must not be reused.
+      await qc.cancelQueries({ queryKey: query.queryKey })
+      if (ctx.hadEntry || ctx.date === undefined) return qc.invalidateQueries({ queryKey: query.queryKey })
+      // The day had no entry: cache the notes before the entry appears, so it never shows as having none.
+      await qc.prefetchQuery({ ...query, staleTime: 0 })
+      return qc.invalidateQueries({ queryKey: journalKeys.byDate(ctx.date) })
+    },
+    onError: (_err, _content, ctx) => {
+      // The entry may have been created although the write failed. Not returned: the error must show at once.
+      if (ctx?.date !== undefined) void qc.invalidateQueries({ queryKey: journalKeys.byDate(ctx.date) })
+    },
   })
 }
 
@@ -196,9 +207,11 @@ export function useDeleteJournalNoteMutation(entryId: number) {
 
 // ─── Todo mutations ───────────────────────────────────────────────────────────
 
-export function useCreateTodoMutation(entryId: number, isoDate: string) {
+export function useCreateTodoMutation(entryId: number | undefined, isoDate: string) {
   const qc = useQueryClient()
   return useMutation({
+    // Captured at submit: the section stays mounted when the viewed date changes.
+    onMutate: () => ({ entryId, date: isoDate }),
     mutationFn: (title: string) => {
       // Pass browser timezone offset in minutes (e.g. -420 for PDT)
       const timezoneOffsetMinutes = getTimezoneOffsetMinutes();
@@ -211,25 +224,29 @@ export function useCreateTodoMutation(entryId: number, isoDate: string) {
         } as CreateTaskItemDto,
       });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: journalKeys.todos(entryId) })
-      qc.invalidateQueries({ queryKey: taskKeys.all })
+    // Not returned or awaited: the add input stays disabled for the task create only.
+    onSuccess: (_data, _title, ctx) => {
+      // The server creates the day's entry if it had none.
+      void qc.invalidateQueries({ queryKey: journalKeys.byDate(ctx.date) })
+      if (ctx.entryId != null) {
+        void qc.invalidateQueries({ queryKey: journalKeys.todos(ctx.entryId) })
+      } else {
+        // The entry's id was unknown at submit, so its todos may have been read, or be being read, without this
+        // task. Cancel first: an invalidation would reuse a first fetch still in flight.
+        const todoLists = { queryKey: journalKeys.all, predicate: (q: { queryKey: QueryKey }) => q.queryKey[2] === 'todos' }
+        void qc.cancelQueries(todoLists).then(() => qc.invalidateQueries(todoLists))
+      }
+      void qc.invalidateQueries({ queryKey: taskKeys.all })
     },
   })
 }
 
 type TodosCache = { data?: TaskItemResponseDto[] } | undefined
 type CacheSnapshot = Array<[QueryKey, unknown]>
+/** A by-date query's data: the day's entry, or null when the day has none. */
+type DayCache = JournalEntryResponseDto | null | undefined
 
-/** The cached journal entries list (the entries query lives under the `['journal']` prefix). */
-function entriesCacheList(qc: QueryClient): JournalEntryResponseDto[] {
-  const hits = qc.getQueriesData<JournalEntriesCache>({ queryKey: journalKeys.all })
-  for (const [, cache] of hits) {
-    const list = cache?.data
-    if (Array.isArray(list) && list.length > 0 && 'todoTaskItemIds' in list[0]) return list
-  }
-  return []
-}
+const cachedDays = (qc: QueryClient) => qc.getQueriesData<DayCache>({ queryKey: journalKeys.byDateAll })
 
 /**
  * Moves a just-completed task between the cached day lists: a task completed from another day than today is
@@ -282,10 +299,9 @@ export function useToggleTodoMutation(entryId: number, isoDate?: string) {
     onMutate: async ({ id, done }): Promise<CacheSnapshot | undefined> => {
       if (!done) return undefined
       const viewedKey = journalKeys.todos(entryId)
-      const entries = entriesCacheList(qc)
-      const viewedDay = isoDate ?? entries.find(e => e.id === entryId)?.date
+      const viewedDay = isoDate ?? cachedDays(qc).find(([, day]) => day?.id === entryId)?.[1]?.date
       const today = todayISO()
-      const todayEntryId = entries.find(e => e.date === today)?.id
+      const todayEntryId = qc.getQueryData<DayCache>(journalKeys.byDate(today))?.id
       const leavesDay = viewedDay !== undefined && viewedDay !== today
       const todayKey = leavesDay && todayEntryId != null && todayEntryId !== entryId ? journalKeys.todos(todayEntryId) : null
       const keys: QueryKey[] = [viewedKey, ...(todayKey ? [todayKey] : []), taskKeys.all]
@@ -319,7 +335,7 @@ export function useToggleTodoMutation(entryId: number, isoDate?: string) {
       return snapshot
     },
     onError: (_err, _vars, snapshot) => rollbackTaskCache(qc, snapshot),
-    // The ['journal'] prefix covers the viewed day, today's list and the entries list.
+    // The ['journal'] prefix covers the viewed day, today's list and the cached days.
     onSettled: () => {
       qc.invalidateQueries({ queryKey: journalKeys.all })
       qc.invalidateQueries({ queryKey: taskKeys.all })
@@ -367,24 +383,27 @@ export function useRemoveTodoMutation(entryId: number) {
 
 // ─── Log mutations ────────────────────────────────────────────────────────────
 
-export function useAddLogEntryMutation(entryId: number) {
+export function useAddLogEntryMutation(entryId: number | undefined, isoDate?: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ content, taskItemId }: { content: string; taskItemId?: number | null }) =>
-      createLogEntry(entryId, content, taskItemId),
+    onMutate: () => ({ date: isoDate }),
+    mutationFn: async ({ content, taskItemId }: { content: string; taskItemId?: number | null }) =>
+      createLogEntry(await writableEntryId(qc, entryId, isoDate), content, taskItemId),
     onSuccess: () => qc.invalidateQueries({ queryKey: journalKeys.all }),
+    onError: (_err, _vars, ctx) => {
+      // The entry may have been created although the write failed. Not returned: the error must show at once.
+      if (ctx?.date !== undefined) void qc.invalidateQueries({ queryKey: journalKeys.byDate(ctx.date) })
+    },
   })
 }
 
-type JournalEntriesCache = { data?: JournalEntryResponseDto[] } | undefined
-type LogCacheSnapshot = [QueryKey, JournalEntriesCache][]
+type LogCacheSnapshot = [QueryKey, DayCache][]
 
-function holdsEntry(cache: unknown, entryId: number): boolean {
-  const list = (cache as JournalEntriesCache)?.data
-  return Array.isArray(list) && list.some(e => e.id === entryId && Array.isArray(e.logEntries))
+function holdsEntry(cache: DayCache, entryId: number): cache is JournalEntryResponseDto {
+  return cache?.id === entryId && Array.isArray(cache.logEntries)
 }
 
-/** Patches one log entry inside the cached entries list (the `['journal']` query). */
+/** Patches one log entry inside the cached day that holds it. */
 function applyOptimisticLogUpdate(
   qc: QueryClient,
   entryId: number,
@@ -392,9 +411,7 @@ function applyOptimisticLogUpdate(
   content: string,
   taskItemId: number | null,
 ): LogCacheSnapshot {
-  const snapshot = qc
-    .getQueriesData<JournalEntriesCache>({ queryKey: journalKeys.all })
-    .filter(([, data]) => holdsEntry(data, entryId))
+  const snapshot = cachedDays(qc).filter(([, day]) => holdsEntry(day, entryId))
   const patch = (log: JournalLogEntryResponseDto): JournalLogEntryResponseDto => {
     const relinked = (log.taskItemId ?? null) !== taskItemId
     // A relink leaves the chip text to the refetch, except None, which has no chip at all.
@@ -406,15 +423,8 @@ function applyOptimisticLogUpdate(
     }
   }
   snapshot.forEach(([key]) => {
-    qc.setQueryData<JournalEntriesCache>(key, old =>
-      old?.data
-        ? {
-            ...old,
-            data: old.data.map(e =>
-              e.id === entryId ? { ...e, logEntries: e.logEntries.map(l => (l.id === logId ? patch(l) : l)) } : e,
-            ),
-          }
-        : old,
+    qc.setQueryData<DayCache>(key, old =>
+      holdsEntry(old, entryId) ? { ...old, logEntries: old.logEntries.map(l => (l.id === logId ? patch(l) : l)) } : old,
     )
   })
   return snapshot

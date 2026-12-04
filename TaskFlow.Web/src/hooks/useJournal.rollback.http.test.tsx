@@ -74,14 +74,14 @@ describe('optimistic mutations roll back on HTTP 500', () => {
     const { qc, wrapper } = setup()
     const log = { id: 5, content: 'original', journalEntryId: 10, createdAt: '', linkedTaskDeleted: false }
     const entry = { id: 10, title: 't', date: '2026-05-28', createdAt: '', todoTaskItemIds: [], logEntries: [log], movedCount: 0, movedTaskItemIds: [] }
-    qc.setQueryData(journalKeys.all, { data: [entry] })
+    qc.setQueryData(journalKeys.byDate(entry.date), entry)
     const { result } = renderHook(() => useUpdateLogEntryMutation(10), { wrapper })
 
     const onSuccess = vi.fn()
     const onError = vi.fn()
     act(() => { result.current.mutate({ id: 5, content: 'edited', taskItemId: null }, { onSuccess, onError }) })
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
-    const cached = () => (qc.getQueryData(journalKeys.all) as { data: (typeof entry)[] }).data[0].logEntries[0]
+    const cached = () => (qc.getQueryData(journalKeys.byDate(entry.date)) as typeof entry).logEntries[0]
     expect(cached().content).toBe('edited')
 
     await act(async () => { release!() })

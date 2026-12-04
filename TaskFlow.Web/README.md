@@ -152,15 +152,14 @@ All server state (fetching, caching, mutation, invalidation) is encapsulated in 
 - `useDeleteNoteMutation(taskId)` — direct delete (rejects on HTTP errors), invalidates note list
 
 **`useJournal.ts`** exports:
-- `useJournalEntries()` — fetch all journal entries (includes embedded log entries)
 - `useJournalTodos(entryId)` — fetch tasks linked to an entry
-- `useEnsureJournalEntry(isoDate)` — finds or auto-creates the entry for a given date
-- `useUpdateNotesMutation(entryId, entryTitle)` — debounced summary save
-- `useCreateTodoMutation(entryId)` — creates a TaskItem then links it to the entry
+- `useEnsureJournalEntry(isoDate)` — loads one day's entry: POST by-date for today, GET by-date otherwise, never creating a day on view
+- `useCreateTodoMutation(entryId, isoDate)` — creates a TaskItem with `journalDate`; the API creates the day's entry if it has none (`entryId` is then undefined)
 - `useToggleTodoMutation(entryId)` — toggles task status (`todo` ↔ `completed`)
 - `useEditTodoMutation(entryId)` — renames a linked task
 - `useRemoveTodoMutation(entryId)` — unlinks a task from the entry
-- `useAddLogEntryMutation(entryId)` — adds a log entry, invalidates journal cache
+- `useAddLogEntryMutation(entryId, isoDate?)` — adds a log entry, invalidates journal cache; with no `entryId`, starts the day for `isoDate` first
+- `useCreateJournalNoteMutation(entryId, isoDate?)` — adds a note; with no `entryId`, starts the day for `isoDate` first
 - `useDeleteLogEntryMutation(entryId)` — removes a log entry
 
 ## Configuration

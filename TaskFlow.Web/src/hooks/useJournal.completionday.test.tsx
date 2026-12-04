@@ -25,7 +25,8 @@ const task = (id: number, extra: Partial<TaskItemResponseDto> = {}) =>
 function setup(viewed: TaskItemResponseDto[], today: TaskItemResponseDto[] | undefined, viewedDay = '2026-06-02') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const entry = (id: number, date: string) => ({ id, date, title: date, createdAt: date, todoTaskItemIds: [], logEntries: [], movedCount: 0, movedTaskItemIds: [] })
-  qc.setQueryData(journalKeys.all, { data: [entry(PAST_ID, viewedDay), entry(TODAY_ID, '2026-06-05')] })
+  qc.setQueryData(journalKeys.byDate('2026-06-05'), entry(TODAY_ID, '2026-06-05'))
+  qc.setQueryData(journalKeys.byDate(viewedDay), entry(PAST_ID, viewedDay))
   qc.setQueryData(journalKeys.todos(PAST_ID), { data: viewed })
   if (today) qc.setQueryData(journalKeys.todos(TODAY_ID), { data: today })
   const wrapper = ({ children }: { children: React.ReactNode }) => createElement(QueryClientProvider, { client: qc }, children)
@@ -63,6 +64,16 @@ describe('useToggleTodoMutation completion-day move', () => {
     expect(list(TODAY_ID)).toBeUndefined()
     await act(async () => { resolve({ data: {} }) })
     await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: journalKeys.all }))
+  })
+
+  it('finds the viewed day from the cached entry when no date is passed', async () => {
+    vi.mocked(sdk.patchApiV1TaskItemsById).mockReturnValue(new Promise(() => {}) as never)
+    const { qc, list } = setup([task(1)], [task(3)])
+    const wrapper = ({ children }: { children: React.ReactNode }) => createElement(QueryClientProvider, { client: qc }, children)
+    const { result } = renderHook(() => useToggleTodoMutation(PAST_ID), { wrapper })
+    act(() => result.current.mutate({ id: 1, done: true }))
+    await waitFor(() => expect(list(TODAY_ID)?.map(t => t.id)).toEqual([3, 1]))
+    expect(list(PAST_ID)).toEqual([])
   })
 
   it('keeps the PATCH body keys unchanged', async () => {

@@ -225,7 +225,8 @@ If you're evaluating this project for hiring or collaboration, here's what to lo
 |--------|----------|-------------|
 | GET | `/api/v1/JournalEntries` | List all journal entries (includes embedded log entries) |
 | GET | `/api/v1/JournalEntries/{id}` | Get entry by ID |
-| POST | `/api/v1/JournalEntries` | Create entry (`title`, `date` required) |
+| GET | `/api/v1/JournalEntries/by-date/{date}` | Get entry by date (`404` if none; never creates) |
+| POST | `/api/v1/JournalEntries/by-date/{date}` | Get or create the day (`{ timezoneOffsetMinutes }` required); carries unfinished tasks forward only when the date is your today |
 | PUT | `/api/v1/JournalEntries/{id}` | Update entry title/summary |
 | DELETE | `/api/v1/JournalEntries/{id}` | Delete entry |
 

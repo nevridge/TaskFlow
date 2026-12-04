@@ -1,11 +1,23 @@
 import React from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
-import { MemoryRouter, Routes, Route } from 'react-router-dom'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Routes, Route, Link } from 'react-router-dom'
 
-vi.mock('@/hooks/useJournal', () => ({
+// The entry hook and the sections are stubbed, except where the empty-day tests below turn the real ones on.
+const sections = vi.hoisted(() => ({ real: false }))
+
+vi.mock('@/hooks/useJournal', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/hooks/useJournal')>()),
   useEnsureJournalEntry: vi.fn(),
 }))
+
+// Only the real sections reach these.
+vi.mock('@/api/journal')
+vi.mock('@/context/usePrefs', () => ({
+  usePrefs: vi.fn(() => ({ autoCompleteParentWhenChildrenDone: false })),
+}))
+vi.mock('@/components/journal/TaskTypeahead', () => ({ TaskTypeahead: () => null }))
 
 vi.mock('@/components/journal/DateNav', () => ({
   DateNav: ({ isoDate }: { isoDate: string }) => <div data-testid="date-nav">{isoDate}</div>,
@@ -15,8 +27,9 @@ vi.mock('@/components/journal/JournalHeader', () => ({
   JournalHeader: () => <div data-testid="journal-header" />,
 }))
 
-vi.mock('@/components/journal/TodosSection', async () => ({
-  TodosSection: React.forwardRef((_props: unknown, ref: React.Ref<{ focusDraftInput: () => void }>) => {
+vi.mock('@/components/journal/TodosSection', async importOriginal => {
+  const { TodosSection: Real } = await importOriginal<typeof import('@/components/journal/TodosSection')>()
+  const Stub = React.forwardRef((_props: unknown, ref: React.Ref<{ focusDraftInput: () => void }>) => {
     const inputRef = React.useRef<HTMLInputElement>(null)
     React.useImperativeHandle(ref, () => ({ focusDraftInput: () => inputRef.current?.focus() }))
     return (
@@ -24,11 +37,16 @@ vi.mock('@/components/journal/TodosSection', async () => ({
         <input data-testid="todos-draft" ref={inputRef} />
       </div>
     )
-  }),
-}))
+  })
+  return {
+    TodosSection: React.forwardRef<TodosSectionHandle, React.ComponentPropsWithoutRef<typeof Real>>((props, ref) =>
+      sections.real ? <Real {...props} ref={ref} /> : <Stub ref={ref} />),
+  }
+})
 
-vi.mock('@/components/journal/DailyLogSection', async () => ({
-  DailyLogSection: React.forwardRef((_props: unknown, ref: React.Ref<{ focusDraftInput: () => void }>) => {
+vi.mock('@/components/journal/DailyLogSection', async importOriginal => {
+  const { DailyLogSection: Real } = await importOriginal<typeof import('@/components/journal/DailyLogSection')>()
+  const Stub = React.forwardRef((_props: unknown, ref: React.Ref<{ focusDraftInput: () => void }>) => {
     const inputRef = React.useRef<HTMLInputElement>(null)
     React.useImperativeHandle(ref, () => ({ focusDraftInput: () => inputRef.current?.focus() }))
     return (
@@ -36,11 +54,16 @@ vi.mock('@/components/journal/DailyLogSection', async () => ({
         <input data-testid="log-draft" ref={inputRef} />
       </div>
     )
-  }),
-}))
+  })
+  return {
+    DailyLogSection: React.forwardRef<DailyLogSectionHandle, React.ComponentPropsWithoutRef<typeof Real>>((props, ref) =>
+      sections.real ? <Real {...props} ref={ref} /> : <Stub ref={ref} />),
+  }
+})
 
-vi.mock('@/components/journal/NotesSection', async () => ({
-  NotesSection: React.forwardRef((_props: unknown, ref: React.Ref<{ focusNewNote: () => void }>) => {
+vi.mock('@/components/journal/NotesSection', async importOriginal => {
+  const { NotesSection: Real } = await importOriginal<typeof import('@/components/journal/NotesSection')>()
+  const Stub = React.forwardRef((_props: unknown, ref: React.Ref<{ focusNewNote: () => void }>) => {
     const inputRef = React.useRef<HTMLInputElement>(null)
     React.useImperativeHandle(ref, () => ({ focusNewNote: () => inputRef.current?.focus() }))
     return (
@@ -48,8 +71,12 @@ vi.mock('@/components/journal/NotesSection', async () => ({
         <input data-testid="notes-draft" ref={inputRef} />
       </div>
     )
-  }),
-}))
+  })
+  return {
+    NotesSection: React.forwardRef<NotesSectionHandle, React.ComponentPropsWithoutRef<typeof Real>>((props, ref) =>
+      sections.real ? <Real {...props} ref={ref} /> : <Stub ref={ref} />),
+  }
+})
 
 const mockNavigate = vi.fn()
 
@@ -70,7 +97,12 @@ const mockOutletContext = {
   weekdaysOnly: false,
 }
 
+import * as journalApi from '@/api/journal'
+import type { TodosSectionHandle } from '@/components/journal/TodosSection'
+import type { DailyLogSectionHandle } from '@/components/journal/DailyLogSection'
+import type { NotesSectionHandle } from '@/components/journal/NotesSection'
 import { useEnsureJournalEntry } from '@/hooks/useJournal'
+import { makeProviders } from '@/test/renderWithToast'
 import { JournalPage } from './JournalPage'
 
 const baseEntry = {
@@ -92,6 +124,22 @@ function renderPage(path = '/journal/05-28-2026') {
       </Routes>
     </MemoryRouter>,
   )
+}
+
+/** The providers the real sections need, around a route that renders the page at the current date. */
+function wrapperAt(path: string) {
+  const Providers = makeProviders()
+  return function Wrapper({ children }: { children: React.ReactNode }) {
+    return (
+      <Providers>
+        <MemoryRouter initialEntries={[path]}>
+          <Routes>
+            <Route path="/journal/:date" element={children} />
+          </Routes>
+        </MemoryRouter>
+      </Providers>
+    )
+  }
 }
 
 describe('JournalPage', () => {
@@ -141,12 +189,99 @@ describe('JournalPage', () => {
     }
   })
 
-  it('hides sections when no entry and not loading', () => {
-    vi.mocked(useEnsureJournalEntry).mockReturnValue({ entry: undefined, isLoading: false, error: null } as never)
+  // Real page, entry hook and sections: only the API is mocked.
+  describe('on a day with no entry', () => {
+    const NO_TODOS = 'No TODOs yet — add one below.'
+    const NO_LOGS = 'No log entries yet — capture what you worked on above.'
+    const NO_NOTES = 'No notes yet — capture anything below.'
+
+    beforeEach(async () => {
+      sections.real = true
+      const actual = await vi.importActual<typeof import('@/hooks/useJournal')>('@/hooks/useJournal')
+      vi.mocked(useEnsureJournalEntry).mockImplementation(actual.useEnsureJournalEntry)
+      vi.mocked(journalApi.getJournalDay).mockResolvedValue({ error: {}, response: { status: 404 } } as never)
+    })
+
+    afterEach(() => {
+      sections.real = false
+    })
+
+    it.each([
+      ['past', '01-05-2001', true],
+      ['future', '01-04-2999', false],
+    ])('shows header and all three sections when the day has no entry (%s)', async (_name, date, todoDisabled) => {
+      render(<JournalPage />, { wrapper: wrapperAt(`/journal/${date}`) })
+      expect(await screen.findByText(NO_TODOS)).toBeInTheDocument()
+      expect(screen.getByText(NO_LOGS)).toBeInTheDocument()
+      expect(screen.getByText(NO_NOTES)).toBeInTheDocument()
+      expect(screen.getByTestId('journal-header')).toBeInTheDocument()
+      expect(screen.queryByText(/loading/i)).not.toBeInTheDocument()
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+
+      const todoInput = screen.getByPlaceholderText(todoDisabled ? 'Adding tasks is disabled for past dates' : 'Add a TODO and press Enter')
+      expect(todoInput).toHaveProperty('disabled', todoDisabled)
+      expect(screen.queryByText(/cannot add tasks to past days/i) !== null).toBe(todoDisabled)
+      // A disabled entry-less query would otherwise fetch todos or notes for a made-up id.
+      expect(journalApi.getJournalTodos).not.toHaveBeenCalled()
+      expect(journalApi.getJournalNotes).not.toHaveBeenCalled()
+      expect(journalApi.startJournalDay).not.toHaveBeenCalled()
+    })
+
+    it('clears the log and note save alerts and drafts on a switch to a cached date', async () => {
+      vi.mocked(journalApi.startJournalDay).mockRejectedValue(new Error('boom'))
+      const Wrapper = wrapperAt('/journal/01-05-2999')
+      render(
+        <Wrapper>
+          <Link to="/journal/01-04-2999">other day</Link>
+          <Link to="/journal/01-05-2999">first day</Link>
+          <JournalPage />
+        </Wrapper>,
+      )
+      const logInput = () => screen.getByPlaceholderText(/what did you just work on/i)
+      const noteInput = () => screen.getByPlaceholderText(/add a note/i)
+      // Both dates are loaded first: a switch to an uncached one would remount the sections behind "Loading…".
+      await screen.findByText(NO_LOGS)
+      await userEvent.click(screen.getByRole('link', { name: 'other day' }))
+      await screen.findByText(NO_LOGS)
+
+      await userEvent.type(logInput(), 'a log{Enter}')
+      await userEvent.type(noteInput(), 'a note{Enter}')
+      await vi.waitFor(() => expect(screen.getAllByRole('alert')).toHaveLength(2))
+      expect(logInput()).toHaveValue('a log')
+      expect(noteInput()).toHaveValue('a note')
+
+      await userEvent.click(screen.getByRole('link', { name: 'first day' }))
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+      expect(logInput()).toHaveValue('')
+      expect(noteInput()).toHaveValue('')
+    })
+  })
+
+  it.each([
+    ['a cached entry', { entry: baseEntry, isMissing: false }],
+    ['a cached empty day', { entry: undefined, isMissing: true }],
+  ])('shows %s rather than the loading state', (_name, cached) => {
+    vi.mocked(useEnsureJournalEntry).mockReturnValue({ ...cached, isLoading: true, error: null } as never)
     renderPage()
-    expect(screen.queryByTestId('todos-section')).not.toBeInTheDocument()
+    expect(screen.getByTestId('log-section')).toBeInTheDocument()
+    expect(screen.queryByText(/loading/i)).not.toBeInTheDocument()
+  })
+
+  it('offers Retry in the error banner and shows no sections when nothing is known', async () => {
+    const retry = vi.fn()
+    vi.mocked(useEnsureJournalEntry).mockReturnValue({ entry: undefined, isMissing: false, isLoading: false, error: new Error('x'), retry } as never)
+    renderPage()
+    expect(screen.getByRole('alert')).toHaveTextContent('Failed to load journal entry. Please refresh.')
     expect(screen.queryByTestId('log-section')).not.toBeInTheDocument()
-    expect(screen.queryByTestId('notes-section')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(retry).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps cached sections under the error banner', () => {
+    vi.mocked(useEnsureJournalEntry).mockReturnValue({ entry: baseEntry, isMissing: false, isLoading: false, error: new Error('x') } as never)
+    renderPage()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.getByTestId('log-section')).toBeInTheDocument()
   })
 
   it('parses date from URL and passes as isoDate to DateNav', () => {
@@ -202,27 +337,28 @@ describe('JournalPage', () => {
     expect(document.activeElement).toBe(todosDraft)
   })
 
-  it('remounts the log and notes sections when the entry changes so drafts do not leak across days', () => {
-    const { rerender } = renderPage()
-    const logDraft = screen.getByTestId('log-draft') as HTMLInputElement
-    logDraft.value = 'half typed log'
-    expect(logDraft.value).toBe('half typed log')
-
-    vi.mocked(useEnsureJournalEntry).mockReturnValue({
-      entry: { ...baseEntry, id: 2 },
-      isLoading: false,
-      error: null,
-    } as never)
-    rerender(
+  it('keeps log and note drafts when the entry appears, and drops them on a date change', async () => {
+    vi.mocked(useEnsureJournalEntry).mockReturnValue({ entry: undefined, isMissing: true, isLoading: false, error: null } as never)
+    const ui = () => (
       <MemoryRouter initialEntries={['/journal/05-28-2026']}>
+        <Link to="/journal/05-29-2026">next day</Link>
         <Routes>
           <Route path="/journal/:date" element={<JournalPage />} />
         </Routes>
-      </MemoryRouter>,
+      </MemoryRouter>
     )
+    const { rerender } = render(ui())
+    await userEvent.type(screen.getByTestId('log-draft'), 'half typed log')
+    await userEvent.type(screen.getByTestId('notes-draft'), 'half typed note')
 
-    expect(screen.getByTestId('log-draft')).not.toBe(logDraft)
-    expect((screen.getByTestId('log-draft') as HTMLInputElement).value).toBe('')
+    vi.mocked(useEnsureJournalEntry).mockReturnValue({ entry: baseEntry, isMissing: false, isLoading: false, error: null } as never)
+    rerender(ui())
+    expect(screen.getByTestId('log-draft')).toHaveValue('half typed log')
+    expect(screen.getByTestId('notes-draft')).toHaveValue('half typed note')
+
+    await userEvent.click(screen.getByRole('link', { name: 'next day' }))
+    expect(screen.getByTestId('log-draft')).toHaveValue('')
+    expect(screen.getByTestId('notes-draft')).toHaveValue('')
   })
 
   it('redirects Saturday to preceding Friday when weekdaysOnly=true', () => {
@@ -230,6 +366,13 @@ describe('JournalPage', () => {
     // 2026-05-30 is a Saturday; preceding Friday is 2026-05-29
     renderPage('/journal/05-30-2026')
     expect(mockNavigate).toHaveBeenCalledWith('/journal/05-29-2026', { replace: true, state: { weekendRedirect: true } })
+  })
+
+  it('never asks for a weekend day while weekdaysOnly redirects, so a weekend is never started', () => {
+    mockOutletContext.weekdaysOnly = true
+    renderPage('/journal/05-30-2026')
+    const asked = new Set(vi.mocked(useEnsureJournalEntry).mock.calls.map(c => c[0]))
+    expect(asked).toEqual(new Set(['2026-05-29']))
   })
 
   it('redirects Sunday to preceding Friday when weekdaysOnly=true', () => {

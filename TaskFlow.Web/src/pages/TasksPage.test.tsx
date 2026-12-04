@@ -26,10 +26,6 @@ vi.mock('@/hooks/useProjects', () => ({
   useChangeTaskProject: vi.fn(),
 }))
 
-vi.mock('@/hooks/useJournal', () => ({
-  useJournalEntries: vi.fn(),
-}))
-
 vi.mock('@/context/usePrefs', () => ({
   usePrefs: vi.fn(),
 }))
@@ -43,7 +39,6 @@ import {
   useEditBlockedReasonMutation,
 } from '@/hooks/useTasks'
 import { useProjectsQuery, useChangeTaskProject } from '@/hooks/useProjects'
-import { useJournalEntries } from '@/hooks/useJournal'
 import { usePrefs } from '@/context/usePrefs'
 import type { PrefsContextValue } from '@/context/PrefsContextDef'
 
@@ -205,14 +200,6 @@ describe('TasksPage', () => {
     vi.mocked(useEditBlockedReasonMutation).mockReturnValue({ mutateAsync: editReasonAsync, isPending: false } as never)
     vi.mocked(useChangeTaskProject).mockReturnValue({ mutateAsync: changeAsync, mutate: vi.fn(), isPending: false } as never)
     mockProjects(projectList)
-
-    vi.mocked(useJournalEntries).mockReturnValue({
-      data: {
-        data: [{ id: 10, date: '2026-05-16', todoTaskItemIds: [1, 2] }],
-      },
-      isLoading: false,
-      error: null,
-    } as never)
 
     vi.mocked(useTasksQuery).mockReturnValue({
       data: { data: taskList },

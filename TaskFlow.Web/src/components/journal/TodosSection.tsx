@@ -82,7 +82,8 @@ const DeleteSvg = () => (
 )
 
 interface Props {
-  entryId: number
+  /** Undefined while the day has no entry; the first add creates it. */
+  entryId: number | undefined
   isoDate: string
   sort: SortMode
 }
@@ -101,17 +102,19 @@ export const TodosSection = forwardRef<TodosSectionHandle, Props>(function Todos
   const { data: todosData, isLoading } = useJournalTodos(entryId)
   const queryClient = useQueryClient()
   const { requestDelete, isHidden } = useUndoableDelete()
+  // Row actions and keys only: a day with no entry has no rows.
+  const rowEntryId = entryId ?? 0
   // Deletes waiting out the undo window are filtered here (never written to the cache), before sort and counts.
   const todos = useMemo<TaskItemResponseDto[]>(() => {
     const all = (todosData?.data as TaskItemResponseDto[] | undefined) ?? []
-    return all.filter(t => !isHidden(todoKey(entryId, t.id)))
-  },[todosData, isHidden, entryId])
+    return all.filter(t => !isHidden(todoKey(rowEntryId, t.id)))
+  },[todosData, isHidden, rowEntryId])
 
   const createTodo = useCreateTodoMutation(entryId, isoDate)
-  const toggleTodo = useToggleTodoMutation(entryId, isoDate)
-  const blockTodo = useBlockTodoMutation(entryId)
-  const unblockTodo = useUnblockTodoMutation(entryId)
-  const editReason = useEditBlockedReasonTodoMutation(entryId)
+  const toggleTodo = useToggleTodoMutation(rowEntryId, isoDate)
+  const blockTodo = useBlockTodoMutation(rowEntryId)
+  const unblockTodo = useUnblockTodoMutation(rowEntryId)
+  const editReason = useEditBlockedReasonTodoMutation(rowEntryId)
 
   // Block flow: which row has the reason input open, and the text to restore after a failed save.
   const [blockingId, setBlockingId] = useState<number | null>(null)
@@ -479,13 +482,13 @@ export const TodosSection = forwardRef<TodosSectionHandle, Props>(function Todos
     ;(nextButton ?? draftInputRef.current)?.focus()
     const section = sectionRef.current
     requestDelete({
-      key: todoKey(entryId, id),
+      key: todoKey(rowEntryId, id),
       message: isChild
         ? 'Removed from this day'
         : `Removed from this day: "${truncateTitle(td.title ?? '')}"`,
       errorMessage: "Couldn't remove from day. Restored.",
-      commit: () => removeJournalTodo(entryId, id),
-      invalidate: () => queryClient.invalidateQueries({ queryKey: journalKeys.todos(entryId) }),
+      commit: () => removeJournalTodo(rowEntryId, id),
+      invalidate: () => queryClient.invalidateQueries({ queryKey: journalKeys.todos(rowEntryId) }),
       restoreFocus: () => {
         // Skip when the section now shows another day: task ids can repeat across entries.
         if (section?.dataset.entryId !== String(entryId)) return

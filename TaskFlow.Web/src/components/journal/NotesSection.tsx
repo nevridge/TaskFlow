@@ -16,7 +16,9 @@ import { useUndoableDelete } from '@/hooks/useUndoableDelete'
 import { NoteContent } from './NoteContent'
 
 interface Props {
-  entryId: number
+  /** Undefined while the day has no entry; the first add creates it. */
+  entryId: number | undefined
+  isoDate?: string
 }
 
 export interface NotesSectionHandle {
@@ -76,14 +78,18 @@ function NoteActions({ saveDisabled, onCancel, onSave }: NoteActionsProps) {
   )
 }
 
-export const NotesSection = forwardRef<NotesSectionHandle, Props>(function NotesSection({ entryId }, ref) {
+export const NotesSection = forwardRef<NotesSectionHandle, Props>(function NotesSection({ entryId, isoDate }, ref) {
   const { data: allNotes = [] } = useJournalNotes(entryId)
   const queryClient = useQueryClient()
   const { requestDelete, isHidden } = useUndoableDelete()
   // Notes waiting out the undo window stay in the cache but are not shown.
   const notes = useMemo(() => allNotes.filter(n => !isHidden(`note:${n.id}`)), [allNotes, isHidden])
-  const createNote = useCreateJournalNoteMutation(entryId)
-  const updateNote = useUpdateJournalNoteMutation(entryId)
+  const createNote = useCreateJournalNoteMutation(entryId, isoDate)
+  // Row actions only: a day with no entry has no rows.
+  const rowEntryId = entryId ?? 0
+  const updateNote = useUpdateJournalNoteMutation(rowEntryId)
+  // Set when the first add on a day with no entry fails; the restored draft is the retry.
+  const [saveFailed, setSaveFailed] = useState(false)
 
   // Decided once per mount because it changes the rendered DOM (buttons, placeholder, Enter). The edit trigger
   // decides per event instead, so a hybrid device can differ between the two. That is accepted, not a bug.
@@ -135,10 +141,15 @@ export const NotesSection = forwardRef<NotesSectionHandle, Props>(function Notes
   function submitDraft() {
     const text = draft.trim()
     if (!text) return
+    const firstWrite = entryId == null
+    setSaveFailed(false)
     createNote.mutate(text, {
       onSuccess: () => inputRef.current?.focus(),
       // Put the text back if the save failed, unless something was typed since
-      onError: () => setDraft(current => current || text),
+      onError: () => {
+        if (firstWrite) setSaveFailed(true)
+        setDraft(current => current || text)
+      },
     })
     setDraft('')
   }
@@ -159,8 +170,8 @@ export const NotesSection = forwardRef<NotesSectionHandle, Props>(function Notes
       key: `note:${note.id}`,
       message: 'Note deleted',
       errorMessage: "Couldn't delete. Restored.",
-      commit: () => deleteJournalNote(entryId, note.id),
-      invalidate: () => queryClient.invalidateQueries({ queryKey: journalKeys.notes(entryId) }),
+      commit: () => deleteJournalNote(rowEntryId, note.id),
+      invalidate: () => queryClient.invalidateQueries({ queryKey: journalKeys.notes(rowEntryId) }),
       restoreFocus: () => {
         if (section?.dataset.entryId !== String(entryId)) return
         section.querySelector<HTMLElement>(`[data-note-x="${note.id}"]`)?.focus()
@@ -295,6 +306,8 @@ export const NotesSection = forwardRef<NotesSectionHandle, Props>(function Notes
           <NoteActions saveDisabled={!draft.trim()} onCancel={cancelDraft} onSave={submitDraft} />
         )}
       </form>
+
+      {saveFailed && <p className="todo-error" role="alert">Couldn't save. Please try again.</p>}
     </section>
   )
 })

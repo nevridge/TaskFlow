@@ -1,0 +1,4 @@
+# Host folders that must not reach the image: COPY . . would overwrite what `npm ci` installed.
+node_modules
+dist
+coverage

@@ -122,8 +122,29 @@ public sealed class TaskFlowApiClient(HttpClient http)
 
     // --- Journal ---
 
-    public Task<List<JournalEntryDto>> GetJournalEntriesAsync(CancellationToken ct) =>
-        SendAsync<List<JournalEntryDto>>(HttpMethod.Get, "JournalEntries", null, ct);
+    public Task<List<JournalEntryDto>> GetJournalEntriesAsync(int timezoneOffsetMinutes, CancellationToken ct) =>
+        SendAsync<List<JournalEntryDto>>(HttpMethod.Get, $"JournalEntries?timezoneOffsetMinutes={timezoneOffsetMinutes}", null, ct);
+
+    /// <summary>
+    /// Gets or starts a journal day (POST by-date). For the caller's today the API also moves unfinished tasks from
+    /// earlier days into it, on every call. Any other date is created if missing and nothing moves.
+    /// </summary>
+    public Task<JournalDayDto> StartJournalDayAsync(DateOnly date, int timezoneOffsetMinutes, CancellationToken ct) =>
+        SendAsync<JournalDayDto>(HttpMethod.Post, $"JournalEntries/by-date/{date:yyyy-MM-dd}", new { timezoneOffsetMinutes }, ct);
+
+    /// <summary>Reads a journal day (GET by-date). Null only for a 404; a 400 or 5xx propagates. Never creates or moves anything.</summary>
+    public async Task<JournalEntryDto?> GetJournalDayAsync(DateOnly date, int timezoneOffsetMinutes, CancellationToken ct)
+    {
+        try
+        {
+            return await SendAsync<JournalEntryDto>(
+                HttpMethod.Get, $"JournalEntries/by-date/{date:yyyy-MM-dd}?timezoneOffsetMinutes={timezoneOffsetMinutes}", null, ct);
+        }
+        catch (TaskFlowApiException ex) when (ex.Status == HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
 
     public Task<JournalEntryDto> CreateJournalEntryAsync(DateOnly date, string title, int timezoneOffsetMinutes, CancellationToken ct) =>
         SendAsync<JournalEntryDto>(HttpMethod.Post, "JournalEntries", new { title, summary = (string?)null, date, timezoneOffsetMinutes }, ct);
@@ -135,8 +156,8 @@ public sealed class TaskFlowApiClient(HttpClient http)
     public Task<JournalEntryDto> AppendJournalSummaryAsync(int id, string text, CancellationToken ct) =>
         SendAsync<JournalEntryDto>(HttpMethod.Post, $"JournalEntries/{id}/summary/append", new { text }, ct);
 
-    public Task<List<TaskItemDto>> GetJournalTodosAsync(int entryId, CancellationToken ct) =>
-        SendAsync<List<TaskItemDto>>(HttpMethod.Get, $"JournalEntries/{entryId}/todos", null, ct);
+    public Task<List<TaskItemDto>> GetJournalTodosAsync(int entryId, int timezoneOffsetMinutes, CancellationToken ct) =>
+        SendAsync<List<TaskItemDto>>(HttpMethod.Get, $"JournalEntries/{entryId}/todos?timezoneOffsetMinutes={timezoneOffsetMinutes}", null, ct);
 
     public Task AddJournalTodoAsync(int entryId, int taskItemId, int timezoneOffsetMinutes, CancellationToken ct) =>
         SendAsync(HttpMethod.Post, $"JournalEntries/{entryId}/todos", new { taskItemId, timezoneOffsetMinutes }, ct);

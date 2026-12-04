@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using TaskFlow.Api.Data;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 
 namespace TaskFlow.Api.Extensions;
 
@@ -36,6 +37,7 @@ public static class PersistenceServiceExtensions
         services.AddScoped<IJournalEntryRepository, JournalEntryRepository>();
         services.AddScoped<IJournalLogEntryRepository, JournalLogEntryRepository>();
         services.AddScoped<IJournalNoteRepository, JournalNoteRepository>();
+        services.AddScoped<IJournalDayService, JournalDayService>();
 
         return services;
     }

@@ -6,6 +6,7 @@ using TaskFlow.Api.Data;
 using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -79,7 +80,7 @@ public class TaskItemsControllerJournalDateRealStackTests
                 new Moq.Mock<IProjectRepository>().Object,
                 new CreateTaskItemDtoValidator(),
                 new UpdateTaskItemDtoValidator(),
-                new PatchTaskItemDtoValidator());
+                new PatchTaskItemDtoValidator(), new JournalDayService(Journal));
         }
 
         public TaskDbContext Context { get; }
@@ -213,6 +214,22 @@ public class TaskItemsControllerJournalDateRealStackTests
         Assert.Equal(0, dto.MoveCount);
         Assert.Equal(1, await stack.EntryCountAsync());
         Assert.Contains("AssignedToJournalDay", await stack.EventTypesAsync(task.Id));
+    }
+
+    [Fact]
+    public async Task Patch_FutureDateWithMissingEntry_DoesNotCarryOtherOpenTasksIntoIt()
+    {
+        // AC 15 (#245 regression): the day is created through the shared service without carry.
+        using var stack = new Stack();
+        var (older, olderEntry) = await stack.SeedPlannedTaskAsync(Today.AddDays(-2));
+        var task = await stack.SeedTaskAsync();
+        var future = Today.AddDays(1);
+
+        OkDto(await stack.Controller.Patch(task.Id, new PatchTaskItemDto { JournalDate = future }));
+
+        var reloaded = await stack.ReloadAsync(older.Id);
+        Assert.Equal(olderEntry.Id, reloaded.CurrentJournalEntryId);
+        Assert.Equal(0, reloaded.MoveCount);
     }
 
     [Fact]

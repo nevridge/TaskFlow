@@ -8,6 +8,7 @@ using TaskFlow.Api.Data;
 using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -36,7 +37,7 @@ public class TaskItemsControllerBlockedTests
                 new Mock<IProjectRepository>().Object,
                 new CreateTaskItemDtoValidator(),
                 new UpdateTaskItemDtoValidator(),
-                new PatchTaskItemDtoValidator());
+                new PatchTaskItemDtoValidator(), new JournalDayService(new JournalEntryRepository(Context)));
         }
 
         public TaskDbContext Context { get; }
@@ -581,7 +582,7 @@ public class TaskItemsControllerBlockedTests
             new Mock<IProjectRepository>().Object,
             new CreateTaskItemDtoValidator(),
             new UpdateTaskItemDtoValidator(),
-            new PatchTaskItemDtoValidator());
+            new PatchTaskItemDtoValidator(), new JournalDayService(new Mock<IJournalEntryRepository>().Object));
 
         var result = await controller.Create(new CreateTaskItemDto { Title = "T", Status = Status.Blocked });
 
@@ -618,7 +619,7 @@ public class TaskItemsControllerBlockedTests
             new Mock<IProjectRepository>().Object,
             new CreateTaskItemDtoValidator(),
             new UpdateTaskItemDtoValidator(),
-            new PatchTaskItemDtoValidator());
+            new PatchTaskItemDtoValidator(), new JournalDayService(new Mock<IJournalEntryRepository>().Object));
 
         var dto = OkDto(await controller.Get(1));
 

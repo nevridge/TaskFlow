@@ -5,6 +5,7 @@ using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Helpers;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Contracts;
 
 namespace TaskFlow.Api.Controllers.V1;
@@ -19,8 +20,10 @@ public class TaskItemsController(
     IProjectRepository projectRepo,
     IValidator<CreateTaskItemDto> createDtoValidator,
     IValidator<UpdateTaskItemDto> updateDtoValidator,
-    IValidator<PatchTaskItemDto> patchDtoValidator) : ControllerBase
+    IValidator<PatchTaskItemDto> patchDtoValidator,
+    IJournalDayService journalDayService) : ControllerBase
 {
+    private readonly IJournalDayService _journalDayService = journalDayService;
     private readonly ITaskRepository _repo = repo;
     private readonly IValidator<TaskItem> _validator = validator;
     private readonly IJournalEntryRepository _journalRepo = journalRepo;
@@ -943,34 +946,8 @@ public class TaskItemsController(
 
     private async Task<AddTodoResult> AssignToJournalDateAsync(int taskId, DateOnly journalDate, int? timezoneOffsetMinutes = null)
     {
-        JournalEntry entry;
-        try
-        {
-            entry = await _journalRepo.GetByDateAsync(journalDate)
-                ?? await _journalRepo.AddAsync(new JournalEntry
-                {
-                    Title = $"Journal {journalDate:MM-dd-yyyy}",
-                    Date = journalDate,
-                });
-        }
-        catch (DuplicateJournalDateException)
-        {
-            // A concurrent request created the entry for this date between our
-            // GetByDateAsync miss and our AddAsync call. The row now exists —
-            // re-fetch it and continue attaching the task to it. Unlike
-            // JournalEntriesController.Create, the caller here only asked to
-            // create a task, so we must not surface a 409 for this race.
-            var existing = await _journalRepo.GetByDateAsync(journalDate);
-            if (existing is null)
-            {
-                // Should not happen: the exception only fires on a unique
-                // constraint violation, meaning a row for this date was just
-                // committed by the concurrent request. Defensive guard only.
-                return AddTodoResult.EntryNotFound;
-            }
-
-            entry = existing;
-        }
+        // Get or create only: planning a task onto a day never carries tasks (#245).
+        var (entry, _) = await _journalDayService.GetOrCreateAsync(journalDate);
 
         return await _journalRepo.AddTodoAsync(entry.Id, taskId, timezoneOffsetMinutes);
     }

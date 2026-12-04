@@ -12,6 +12,7 @@ using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Extensions;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 using MvcJsonOptions = Microsoft.AspNetCore.Mvc.JsonOptions;
@@ -53,7 +54,7 @@ public class TaskItemsControllerLegacyIsCompleteTests
                 new Mock<IProjectRepository>().Object,
                 new CreateTaskItemDtoValidator(),
                 new UpdateTaskItemDtoValidator(),
-                new PatchTaskItemDtoValidator());
+                new PatchTaskItemDtoValidator(), new JournalDayService(new JournalEntryRepository(Context)));
         }
 
         public TaskDbContext Context { get; }

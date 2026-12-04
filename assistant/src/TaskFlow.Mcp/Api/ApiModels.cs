@@ -107,6 +107,17 @@ public sealed record JournalEntryDto(
     IReadOnlyList<int> TodoTaskItemIds,
     IReadOnlyList<LogEntryDto> LogEntries);
 
+/// <summary>POST by-date result. A missing or null MovedTaskItemIds (an older API) reads as an empty list.</summary>
+public sealed record JournalDayDto(
+    JournalEntryDto Entry,
+    bool Started,
+    int MovedCount,
+    IReadOnlyList<int>? MovedTaskItemIds)
+{
+    /// <summary>The moved task ids, never null.</summary>
+    public IReadOnlyList<int> Moved => MovedTaskItemIds ?? [];
+}
+
 // Request shapes.
 
 public sealed record CreateGoalRequest(

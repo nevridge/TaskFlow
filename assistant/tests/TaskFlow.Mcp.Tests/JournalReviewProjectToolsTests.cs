@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text.Json;
 using AwesomeAssertions;
 using ModelContextProtocol;
 using TaskFlow.Mcp.Api;
@@ -18,7 +19,7 @@ public class JournalToolsTests
             new { id = 1, content = "Kicked off the spec", journalEntryId = 3, createdAt = "2026-10-09T16:30:00Z", taskItemId = 5, linkedTaskTitle = "Spec", linkedTaskDeleted = false },
         };
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", "Busy day", logs) })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", "Busy day", logs)))
             .Get("JournalEntries/3/todos", new[] { Fixtures.Task(5, "Spec", priority: "High") })
             .Get("JournalEntries/3/notes", new[] { new { id = 1, content = "Remember the demo", createdAt = "2026-10-09T15:00:00Z" } })
             .Get("TaskItems", new[] { Fixtures.Task(5, "Spec", priority: "High", projectId: 7, projectName: "Apollo") });
@@ -30,7 +31,7 @@ public class JournalToolsTests
             .And.Contain("Planned tasks (1):").And.Contain("#5 [High/Todo] Spec")
             .And.Contain("09:30 Kicked off the spec [task #5 | Apollo | High]")
             .And.Contain("Remember the demo");
-        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Post);
+        handler.Requests.Where(r => r.Method == HttpMethod.Post).Select(r => r.Path).Should().Equal("JournalEntries/by-date/2026-10-09");
     }
 
     private static object LinkedLog(int id, int? taskId, bool deleted = false) =>
@@ -39,7 +40,7 @@ public class JournalToolsTests
     private static StubHandler LogHandler(object[] logs, Action<StubHandler>? tasks = null)
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", null, logs) })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", null, logs)))
             .Get("JournalEntries/3/todos", Array.Empty<object>())
             .Get("JournalEntries/3/notes", Array.Empty<object>());
         tasks?.Invoke(handler);
@@ -152,7 +153,7 @@ public class JournalToolsTests
     public async Task GetJournal_PlannedBlockedTask_ShowsReasonAndDuration()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("JournalEntries/3/todos", new[]
             {
                 Fixtures.Task(5, "Spec", status: "Blocked", priority: "High", blockedReason: "On vendor", blockedAt: "2026-10-05T10:00:00Z"),
@@ -167,125 +168,383 @@ public class JournalToolsTests
         text.Should().NotContain("#6 [Low/Todo] Plain |");
     }
 
+    private const string TodayPath = "JournalEntries/by-date/2026-10-09";
+
     [Fact]
-    public async Task GetJournal_CreatesTheEntry_WhenMissing()
+    public async Task GetJournal_Today_StartsTheDayWithOneCall_AndSendsTheOffset()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Post("JournalEntries", Fixtures.Journal(8, "2026-10-09"), HttpStatusCode.Created)
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), started: true), HttpStatusCode.Created)
             .Get("JournalEntries/8/todos", Array.Empty<object>())
             .Get("JournalEntries/8/notes", Array.Empty<object>())
             .Get("TaskItems", Array.Empty<object>());
 
         var text = await Tools(handler).GetJournal();
 
-        var body = handler.BodyOf(HttpMethod.Post, "JournalEntries");
-        body.GetProperty("date").GetString().Should().Be("2026-10-09");
-        body.GetProperty("title").GetString().Should().Be("Journal 10-09-2026");
-        body.GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
-        text.Should().Contain("Planned tasks: none").And.Contain("Summary: (none)");
+        handler.BodyOf(HttpMethod.Post, TodayPath).GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        handler.Requests.Should().NotContain(r => r.Path == "JournalEntries", "one by-date call replaces the list download");
+        text.Should().Contain("Planned tasks: none").And.Contain("Summary: (none)").And.Contain("started the journal for 2026-10-09");
     }
 
     [Fact]
-    public async Task GetJournal_UsesTheExistingEntry_WhenCreationRacesWithAnotherClient()
+    public async Task GetJournal_Today_ReportsMovedTasks_WithTitlesWhereKnown()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Get("JournalEntries", new[] { Fixtures.Journal(9, "2026-10-09") })
-            .Post("JournalEntries", new { message = "exists" }, HttpStatusCode.Conflict)
-            .Get("JournalEntries/9/todos", Array.Empty<object>())
-            .Get("JournalEntries/9/notes", Array.Empty<object>())
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [5, 6]))
+            .Get("JournalEntries/3/todos", Array.Empty<object>())
+            .Get("JournalEntries/3/notes", Array.Empty<object>())
+            .Get("TaskItems", new[] { Fixtures.Task(5, "Write spec") });
+
+        var text = await Tools(handler).GetJournal();
+
+        text.Should().Contain("Moved 2 unfinished tasks into this day from earlier days: #5 Write spec; #6.").And.NotContain("started the journal");
+    }
+
+    [Fact]
+    public async Task GetJournal_Today_WithNothingStartedOrMoved_AddsNoNote()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
+            .Get("JournalEntries/3/todos", Array.Empty<object>())
+            .Get("JournalEntries/3/notes", Array.Empty<object>())
             .Get("TaskItems", Array.Empty<object>());
 
         var text = await Tools(handler).GetJournal();
 
-        text.Should().Contain("entry #9");
-        handler.Sent(HttpMethod.Get, "JournalEntries").Should().HaveCount(2);
-        handler.BodyOf(HttpMethod.Post, "JournalEntries").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
-    }
-
-    [Fact]
-    public async Task EnsureAsync_Rethrows_WhenConflictIsFollowedByAnEmptyFind()
-    {
-        var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Post("JournalEntries", new { message = "exists" }, HttpStatusCode.Conflict);
-
-        var act = () => JournalResolver.EnsureAsync(Fixtures.Client(handler), Fixtures.Today, -420, CancellationToken.None);
-
-        (await act.Should().ThrowAsync<TaskFlowApiException>()).Which.Status.Should().Be(HttpStatusCode.Conflict);
+        text.Should().NotContain("Note:").And.NotContain("Moved");
     }
 
     [Theory]
     [InlineData("tomorrow", "2026-10-10")]
     [InlineData("yesterday", "2026-10-08")]
-    public async Task GetJournal_CreatesOtherDays_WithTheSameOffset(string date, string expected)
+    public async Task GetJournal_OtherDay_OnlyReads_WithTheOffsetInTheQuery(string date, string expected)
     {
-        var handler = EmptyJournalStub();
+        var handler = new StubHandler()
+            .Get($"JournalEntries/by-date/{expected}", Fixtures.Journal(2, expected))
+            .Get("JournalEntries/2/todos", Array.Empty<object>())
+            .Get("JournalEntries/2/notes", Array.Empty<object>())
+            .Get("TaskItems", Array.Empty<object>());
 
         await Tools(handler).GetJournal(date);
 
-        var body = handler.BodyOf(HttpMethod.Post, "JournalEntries");
-        body.GetProperty("date").GetString().Should().Be(expected);
-        body.GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Post);
+        handler.Sent(HttpMethod.Get, $"JournalEntries/by-date/{expected}").Single().Query.Should().Be("?timezoneOffsetMinutes=-420");
+        handler.Sent(HttpMethod.Get, "JournalEntries/2/todos").Single().Query.Should().Be("?timezoneOffsetMinutes=-420");
     }
 
     [Fact]
-    public async Task SetJournalTodos_CreatesTheEntryAndAddsTheTodo_WithTheSameOffset()
+    public async Task GetJournal_OtherDayWithoutAnEntry_IsANormalResultWithANextStep_AndCreatesNothing()
+    {
+        var handler = new StubHandler();
+
+        var text = await Tools(handler).GetJournal("tomorrow");
+
+        text.Should().Contain("There is no entry for 2026-10-10").And.Contain("Nothing was created. Use add_log_entry, update_journal or set_journal_todos to start that day.");
+        handler.Requests.Should().OnlyContain(r => r.Method == HttpMethod.Get);
+    }
+
+    [Fact]
+    public async Task GetJournal_OtherDay_ABadRequestIsNotReadAsNoEntry()
+    {
+        var handler = new StubHandler().On(HttpMethod.Get, "JournalEntries/by-date/2026-10-10", new { message = "bad" }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).GetJournal("tomorrow");
+
+        await act.Should().ThrowAsync<McpException>();
+    }
+
+    [Fact]
+    public async Task SetJournalTodos_Today_StartsTheDayWithOneCall_AndSendsTheOffsetOnTheTodo()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Post("JournalEntries", Fixtures.Journal(8, "2026-10-09"), HttpStatusCode.Created)
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), started: true), HttpStatusCode.Created)
             .Get("TaskItems", new[] { Fixtures.Task(1, "Planned") })
             .Post("JournalEntries/8/todos", status: HttpStatusCode.NoContent);
 
-        await Tools(handler).SetJournalTodos(add: [1]);
+        var text = await Tools(handler).SetJournalTodos(add: [1]);
 
-        handler.BodyOf(HttpMethod.Post, "JournalEntries").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        handler.BodyOf(HttpMethod.Post, TodayPath).GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        handler.BodyOf(HttpMethod.Post, "JournalEntries/8/todos").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        handler.Requests.Should().NotContain(r => r.Path == "JournalEntries");
+        text.Should().Contain("+ #1 Planned planned for 2026-10-09").And.Contain("started the journal for 2026-10-09");
+    }
+
+    [Fact]
+    public async Task SetJournalTodos_Tomorrow_StartsThatDay_ByPostingItsDate()
+    {
+        var handler = new StubHandler()
+            .Post("JournalEntries/by-date/2026-10-10", Fixtures.Day(Fixtures.Journal(8, "2026-10-10"), started: true), HttpStatusCode.Created)
+            .Get("TaskItems", new[] { Fixtures.Task(1, "Planned") })
+            .Post("JournalEntries/8/todos", status: HttpStatusCode.NoContent);
+
+        await Tools(handler).SetJournalTodos(add: [1], date: "tomorrow");
+
+        handler.BodyOf(HttpMethod.Post, "JournalEntries/by-date/2026-10-10").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
         handler.BodyOf(HttpMethod.Post, "JournalEntries/8/todos").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
     }
 
     [Fact]
-    public async Task AddLogEntry_CreatesAMissingEntry_WithTheOffset()
+    public async Task SetJournalTodos_AddingToAPastDay_RefusesBeforeAnyRequest()
     {
-        var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Post("JournalEntries", Fixtures.Journal(8, "2026-10-09"), HttpStatusCode.Created)
-            .Post("JournalEntries/8/logs", new { id = 1, content = "Did it", journalEntryId = 8, createdAt = "2026-10-09T16:30:00Z" });
+        var handler = new StubHandler();
 
-        await Tools(handler).AddLogEntry("Did it");
+        var act = () => Tools(handler).SetJournalTodos(add: [1], date: "yesterday");
 
-        handler.BodyOf(HttpMethod.Post, "JournalEntries").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        var message = (await act.Should().ThrowAsync<McpException>()).Which.Message;
+        message.Should().Contain("2026-10-08").And.Contain("planning onto a past day is not allowed")
+            .And.Contain("Removing tasks from a past day still works").And.Contain("add_log_entry").And.Contain("update_journal").And.Contain("Nothing was saved.");
+        handler.Requests.Should().BeEmpty("the refusal comes before GetTasksAsync and before any journal call");
     }
 
     [Fact]
-    public async Task UpdateJournal_CreatesAMissingEntry_WithTheOffset()
+    public async Task SetJournalTodos_AddAndRemoveOnAPastDay_IsRefusedWhole()
+    {
+        var handler = new StubHandler();
+
+        var act = () => Tools(handler).SetJournalTodos(add: [1], remove: [2], date: "2026-10-08");
+
+        await act.Should().ThrowAsync<McpException>().WithMessage("*past day*");
+        handler.Requests.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task SetJournalTodos_RemovingFromAPastDay_StillWorks_WithAReadOnly()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Post("JournalEntries", Fixtures.Journal(8, "2026-10-09"), HttpStatusCode.Created)
+            .Get("JournalEntries/by-date/2026-10-08", Fixtures.Journal(2, "2026-10-08"))
+            .Get("TaskItems", new[] { Fixtures.Task(4, "Drop me") })
+            .Delete("JournalEntries/2/todos/4");
+
+        var text = await Tools(handler).SetJournalTodos(remove: [4], date: "yesterday");
+
+        text.Should().Contain("- #4 Drop me removed from 2026-10-08");
+        handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Post);
+    }
+
+    [Fact]
+    public async Task SetJournalTodos_PastDayCheck_UsesTheLocalDate_NotUtc()
+    {
+        // 02:00Z on 10-10 is still 10-09 locally at UTC-5: planning onto 10-09 is today, 10-08 is past.
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09")))
+            .Get("TaskItems", new[] { Fixtures.Task(1, "Planned") })
+            .Post("JournalEntries/8/todos", status: HttpStatusCode.NoContent);
+        var tools = new JournalTools(Fixtures.Client(handler), Fixtures.Time(new DateTimeOffset(2026, 10, 10, 2, 0, 0, TimeSpan.Zero), -300));
+
+        await tools.SetJournalTodos(add: [1], date: "2026-10-09");
+        var act = () => tools.SetJournalTodos(add: [1], date: "2026-10-08");
+
+        await act.Should().ThrowAsync<McpException>().WithMessage("*past day*");
+    }
+
+    [Fact]
+    public async Task AddLogEntry_Today_StartsTheDay_WithTheOffset_AndReportsIt()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), started: true), HttpStatusCode.Created)
+            .Post("JournalEntries/8/logs", new { id = 1, content = "Did it", journalEntryId = 8, createdAt = "2026-10-09T16:30:00Z", linkedTaskDeleted = false });
+
+        var text = await Tools(handler).AddLogEntry("Did it");
+
+        handler.BodyOf(HttpMethod.Post, TodayPath).GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        text.Should().Contain("Logged on 2026-10-09").And.Contain("started the journal for 2026-10-09");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_Today_StartsTheDay_WithTheOffset_AndReportsMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3]))
             .Post("JournalEntries/8/notes", new { id = 1, content = "A note", createdAt = "2026-10-09T16:30:00Z" });
 
-        await Tools(handler).UpdateJournal(note: "A note");
+        var text = await Tools(handler).UpdateJournal(note: "A note");
 
-        handler.BodyOf(HttpMethod.Post, "JournalEntries").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        handler.BodyOf(HttpMethod.Post, TodayPath).GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
+        text.Should().Contain("Journal 2026-10-09: note added.").And.Contain("Moved 1 unfinished task into this day from earlier days: #3.");
     }
 
     [Fact]
-    public async Task GetJournal_NearUtcMidnight_SendsTheOffsetForLocalTodayAndTomorrow()
+    public void JournalDayReport_CapsTheIdList_AndNamesTheCount()
     {
-        var handler = EmptyJournalStub();
+        var many = Enumerable.Range(1, 23).ToArray();
+        var day = JsonSerializer.Deserialize<JournalDayDto>(JsonSerializer.Serialize(Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: many), TaskFlowApiClient.Json), TaskFlowApiClient.Json)!;
+
+        var text = JournalDayReport.Build(day, Fixtures.Today)!;
+
+        text.Should().Contain("Moved 23 unfinished tasks").And.Contain("#20").And.NotContain("#21").And.Contain("and 3 more");
+    }
+
+    [Fact]
+    public void JournalDayReport_TrimsLongTitles_ThroughPreview()
+    {
+        var day = JsonSerializer.Deserialize<JournalDayDto>(JsonSerializer.Serialize(Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [5]), TaskFlowApiClient.Json), TaskFlowApiClient.Json)!;
+        var title = new string('x', 300);
+
+        var text = JournalDayReport.Build(day, Fixtures.Today, new Dictionary<int, string> { [5] = title })!;
+
+        text.Should().Contain("#5 " + Formatting.Preview(title, 80)).And.NotContain(title).And.NotContain("list_tasks", "every title is shown");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_MovedTasksShownAsIdsOnly_SayTitlesComeFromListTasks_WithoutDownloadingTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3]))
+            .Post("JournalEntries/8/notes", new { id = 1, content = "A note", createdAt = "2026-10-09T16:30:00Z" });
+
+        var text = await Tools(handler).UpdateJournal(note: "A note");
+
+        text.Should().Contain("#3.").And.Contain("Titles are available from list_tasks.");
+        handler.Requests.Should().NotContain(r => r.Path.StartsWith("TaskItems", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AddLogEntry_WhenTheLogFailsAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Post("JournalEntries/8/logs", new { message = "Log is too long." }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).AddLogEntry("x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Log is too long.").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
+    public async Task AddLogEntry_WhenTheLogFailsAndNothingMoved_KeepsTheOriginalError()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09")))
+            .Post("JournalEntries/8/logs", new { message = "Log is too long." }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).AddLogEntry("x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Log is too long.").And.NotContain("Moved");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_WhenTheSummaryReplaceFailsAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Put("JournalEntries/8", new { message = "Summary is too long." }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).UpdateJournal(summary: "x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Summary is too long.").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_WhenTheNoteFailsAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Post("JournalEntries/8/notes", new { message = "Note is too long." }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).UpdateJournal(note: "x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Note is too long.").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
+    public async Task AddLogEntry_WhenTheLogTimesOutAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Fail(HttpMethod.Post, "JournalEntries/8/logs", new TaskCanceledException());
+
+        var act = () => Tools(handler).AddLogEntry("x");
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("did not respond in time").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
+    public async Task SetJournalTodos_WhenTheTaskListFailsAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [9]))
+            .Fail(HttpMethod.Get, "TaskItems", new HttpRequestException("connection refused"));
+
+        var act = () => Tools(handler).SetJournalTodos(add: [9]);
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Cannot reach the TaskFlow API").And.Contain("Moved 1 unfinished task").And.Contain("#9");
+    }
+
+    [Fact]
+    public async Task GetJournal_WhenTheTodosFailAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), moved: [3, 4]))
+            .Fail(HttpMethod.Get, "JournalEntries/8/todos", new TaskCanceledException())
+            .Get("JournalEntries/8/notes", Array.Empty<object>())
+            .Get("TaskItems", Array.Empty<object>());
+
+        var act = () => Tools(handler).GetJournal();
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("did not respond in time").And.Contain("Moved 2 unfinished tasks").And.Contain("#3; #4");
+    }
+
+    [Fact]
+    public async Task SetJournalTodos_WhenEveryAddFails_ThrowsWithTheMovedTasksIncluded()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [9]))
+            .Get("TaskItems", new[] { Fixtures.Task(9, "Carried") });
+
+        var act = () => Tools(handler).SetJournalTodos(add: [999]);
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("x #999").And.Contain("Moved 1 unfinished task into this day from earlier days: #9 Carried.");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_AppendRefusedAfterTheStart_StillReportsTheMovedTasks_EvenWithoutANote()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [7]))
+            .Post(AppendPath, new { message = "Too long." }, HttpStatusCode.BadRequest);
+
+        var act = () => Tools(handler).UpdateJournal(summary: "x", append: true);
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("Too long.").And.Contain("Moved 1 unfinished task").And.Contain("#7");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_AppendTimesOutAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [7]))
+            .Fail(HttpMethod.Post, AppendPath, new TaskCanceledException());
+
+        var act = () => Tools(handler).UpdateJournal(summary: "x", append: true);
+
+        (await act.Should().ThrowAsync<ApiUnreachableException>()).Which.Message.Should().Contain("did not respond in time").And.Contain("#7");
+    }
+
+    [Fact]
+    public async Task UpdateJournal_AppendFails5xxAfterTheStart_StillReportsTheMovedTasks()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), moved: [7]))
+            .On(HttpMethod.Post, AppendPath, status: HttpStatusCode.InternalServerError);
+
+        var act = () => Tools(handler).UpdateJournal(summary: "x", append: true);
+
+        (await act.Should().ThrowAsync<McpException>()).Which.Message.Should().Contain("#7");
+    }
+
+    [Fact]
+    public async Task GetJournal_NearUtcMidnight_UsesTheLocalTodayAndItsOffset()
+    {
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09")))
+            .Get("JournalEntries/8/todos", Array.Empty<object>())
+            .Get("JournalEntries/8/notes", Array.Empty<object>())
+            .Get("TaskItems", Array.Empty<object>());
         var tools = new JournalTools(Fixtures.Client(handler), Fixtures.Time(new DateTimeOffset(2026, 10, 10, 2, 0, 0, TimeSpan.Zero), -300));
 
         await tools.GetJournal("today");
-        var today = handler.BodyOf(HttpMethod.Post, "JournalEntries");
-        await tools.GetJournal("tomorrow");
-        var tomorrow = handler.BodyOf(HttpMethod.Post, "JournalEntries");
 
-        today.GetProperty("date").GetString().Should().Be("2026-10-09");
-        today.GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-300);
-        tomorrow.GetProperty("date").GetString().Should().Be("2026-10-10");
-        tomorrow.GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-300);
+        handler.BodyOf(HttpMethod.Post, TodayPath).GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-300);
     }
 
     [Theory]
@@ -298,12 +557,19 @@ public class JournalToolsTests
     [InlineData(840)]
     public async Task GetJournal_SendsTheLocalOffset_ForDifferentZones(int offsetMinutes)
     {
-        var handler = EmptyJournalStub();
-        var tools = new JournalTools(Fixtures.Client(handler), Fixtures.Time(new DateTimeOffset(2026, 10, 9, 17, 0, 0, TimeSpan.Zero), offsetMinutes));
+        var utc = new DateTimeOffset(2026, 10, 9, 17, 0, 0, TimeSpan.Zero);
+        var localDay = DateOnly.FromDateTime(utc.ToOffset(TimeSpan.FromMinutes(offsetMinutes)).DateTime);
+        var path = $"JournalEntries/by-date/{localDay:yyyy-MM-dd}";
+        var handler = new StubHandler()
+            .Post(path, Fixtures.Day(Fixtures.Journal(8, $"{localDay:yyyy-MM-dd}")))
+            .Get("JournalEntries/8/todos", Array.Empty<object>())
+            .Get("JournalEntries/8/notes", Array.Empty<object>())
+            .Get("TaskItems", Array.Empty<object>());
+        var tools = new JournalTools(Fixtures.Client(handler), Fixtures.Time(utc, offsetMinutes));
 
         await tools.GetJournal();
 
-        handler.BodyOf(HttpMethod.Post, "JournalEntries").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(offsetMinutes);
+        handler.BodyOf(HttpMethod.Post, path).GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(offsetMinutes);
     }
 
     [Fact]
@@ -318,44 +584,31 @@ public class JournalToolsTests
         var zone = TimeZoneInfo.CreateCustomTimeZone("dst", TimeSpan.FromHours(-8), "dst", "std", "day", [rule]);
         var clock = Fixtures.Time();
         clock.SetLocalTimeZone(zone);
-        var handler = EmptyJournalStub();
+        var handler = new StubHandler()
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(8, "2026-10-09")))
+            .Post("JournalEntries/by-date/2026-11-08", Fixtures.Day(Fixtures.Journal(9, "2026-11-08")))
+            .Get("JournalEntries/8/todos", Array.Empty<object>())
+            .Get("JournalEntries/8/notes", Array.Empty<object>())
+            .Get("JournalEntries/9/todos", Array.Empty<object>())
+            .Get("JournalEntries/9/notes", Array.Empty<object>())
+            .Get("TaskItems", Array.Empty<object>());
         var tools = new JournalTools(Fixtures.Client(handler), clock);
 
         await tools.GetJournal();
-        var before = handler.BodyOf(HttpMethod.Post, "JournalEntries");
+        var before = handler.BodyOf(HttpMethod.Post, TodayPath);
         clock.Advance(TimeSpan.FromDays(30));
         await tools.GetJournal();
-        var after = handler.BodyOf(HttpMethod.Post, "JournalEntries");
+        var after = handler.BodyOf(HttpMethod.Post, "JournalEntries/by-date/2026-11-08");
 
         before.GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
         after.GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-480);
     }
 
     [Fact]
-    public async Task SetJournalTodos_CreatesANonTodayEntry_WithItsDateAndTheSameOffset()
+    public async Task JournalTools_ReadTheClockOnce_PerToolCall()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Post("JournalEntries", Fixtures.Journal(8, "2026-10-10"), HttpStatusCode.Created)
-            .Get("TaskItems", new[] { Fixtures.Task(1, "Planned") })
-            .Post("JournalEntries/8/todos", status: HttpStatusCode.NoContent);
-
-        await Tools(handler).SetJournalTodos(add: [1], date: "tomorrow");
-
-        var entry = handler.BodyOf(HttpMethod.Post, "JournalEntries");
-        entry.GetProperty("date").GetString().Should().Be("2026-10-10");
-        entry.GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
-        handler.BodyOf(HttpMethod.Post, "JournalEntries/8/todos").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(-420);
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task JournalTools_ReadTheClockOnce_PerToolCall(bool entryExists)
-    {
-        var handler = new StubHandler()
-            .Get("JournalEntries", entryExists ? new object[] { Fixtures.Journal(3, "2026-10-09") } : Array.Empty<object>())
-            .Post("JournalEntries", Fixtures.Journal(3, "2026-10-09"), HttpStatusCode.Created)
+            .Post(TodayPath, Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("JournalEntries/3/todos", Array.Empty<object>())
             .Get("JournalEntries/3/notes", Array.Empty<object>())
             .Get("TaskItems", new[] { Fixtures.Task(1, "Planned") })
@@ -382,7 +635,7 @@ public class JournalToolsTests
     }
 
     private static StubHandler JournalWith(object[] todos, object[] allTasks, string date = "2026-10-09") => new StubHandler()
-        .Get("JournalEntries", new[] { Fixtures.Journal(3, date) })
+        .Post($"JournalEntries/by-date/{date}", Fixtures.Day(Fixtures.Journal(3, date)))
         .Get("JournalEntries/3/todos", todos)
         .Get("JournalEntries/3/notes", Array.Empty<object>())
         .Get("TaskItems", allTasks);
@@ -537,7 +790,7 @@ public class JournalToolsTests
     {
         var logs = new[] { LinkedLog(1, 12) };
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", null, logs) })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", null, logs)))
             .Get("JournalEntries/3/todos", new[] { Fixtures.Task(12, "Changelog", parentId: 5, parentTitle: "Ship") })
             .Get("JournalEntries/3/notes", Array.Empty<object>())
             .On(HttpMethod.Get, "TaskItems", status: HttpStatusCode.InternalServerError);
@@ -554,7 +807,7 @@ public class JournalToolsTests
     public async Task GetJournal_TaskItemsTimesOut_PlannedBlockIsUnaffected_AndThereIsNoNoteWithoutLinkedLogs()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("JournalEntries/3/todos", new[] { Fixtures.Task(5, "Ship") })
             .Get("JournalEntries/3/notes", Array.Empty<object>())
             .Fail(HttpMethod.Get, "TaskItems", new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout."));
@@ -578,7 +831,7 @@ public class JournalToolsTests
     public async Task SetJournalTodos_MixedBatch_ShowsGuidanceOnTheRefusedTask_AndAddsTheRest()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("TaskItems", new[] { Fixtures.Task(1, "Goal"), Fixtures.Task(2, "Plain") })
             .Post("JournalEntries/3/todos", new { code = "TASK_PLAN_HAS_OPEN_SUBTASKS", message = "A task with open subtasks can't be planned on a day. Plan its subtasks instead." }, HttpStatusCode.UnprocessableEntity)
             .Post("JournalEntries/3/todos", status: HttpStatusCode.NoContent);
@@ -595,7 +848,7 @@ public class JournalToolsTests
     public async Task SetJournalTodos_EveryAddRefused_ThrowsWithGuidanceOnEachLine()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("TaskItems", new[] { Fixtures.Task(1, "Goal"), Fixtures.Task(2, "Done") })
             .Post("JournalEntries/3/todos", new { code = "TASK_PLAN_HAS_OPEN_SUBTASKS", message = "Has open subtasks." }, HttpStatusCode.UnprocessableEntity)
             .Post("JournalEntries/3/todos", new { code = "TASK_PLAN_COMPLETED_NOT_ALLOWED", message = "Completed." }, HttpStatusCode.UnprocessableEntity);
@@ -611,7 +864,7 @@ public class JournalToolsTests
     public async Task SetJournalTodos_CodedUnprocessableOnRemove_UsesGuidance()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Get("JournalEntries/by-date/2026-10-09", Fixtures.Journal(3, "2026-10-09"))
             .Get("TaskItems", new[] { Fixtures.Task(1, "Goal"), Fixtures.Task(2, "Plain") })
             .On(HttpMethod.Delete, "JournalEntries/3/todos/1", new { code = "TASK_PLAN_COMPLETED_NOT_ALLOWED", message = "Completed." }, HttpStatusCode.UnprocessableEntity)
             .On(HttpMethod.Delete, "JournalEntries/3/todos/2", status: HttpStatusCode.NoContent);
@@ -626,7 +879,7 @@ public class JournalToolsTests
     public async Task SetJournalTodos_ConflictStillReportsAlreadyPlanned()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("TaskItems", new[] { Fixtures.Task(1, "Goal") })
             .Post("JournalEntries/3/todos", new { message = "already linked" }, HttpStatusCode.Conflict);
 
@@ -647,7 +900,8 @@ public class JournalToolsTests
         handler.Sent(HttpMethod.Get, "TaskItems").Should().ContainSingle();
         handler.Sent(HttpMethod.Get, "JournalEntries/3/todos").Should().ContainSingle();
         handler.Sent(HttpMethod.Get, "JournalEntries/3/notes").Should().ContainSingle();
-        handler.Requests.Should().OnlyContain(r => r.Method == HttpMethod.Get && !r.Path.StartsWith("TaskItems/", StringComparison.Ordinal));
+        handler.Sent(HttpMethod.Post, "JournalEntries/by-date/2026-10-09").Should().ContainSingle();
+        handler.Requests.Should().OnlyContain(r => r.Path != "JournalEntries" && !r.Path.StartsWith("TaskItems/", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -666,7 +920,7 @@ public class JournalToolsTests
     public async Task GetJournal_TodosFail_StillThrowsMcpException()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .On(HttpMethod.Get, "JournalEntries/3/todos", status: HttpStatusCode.InternalServerError)
             .Get("JournalEntries/3/notes", Array.Empty<object>())
             .Get("TaskItems", Array.Empty<object>());
@@ -680,7 +934,7 @@ public class JournalToolsTests
     public async Task GetJournal_NotesFail_StillThrowsMcpException()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("JournalEntries/3/todos", Array.Empty<object>())
             .On(HttpMethod.Get, "JournalEntries/3/notes", status: HttpStatusCode.InternalServerError)
             .Get("TaskItems", Array.Empty<object>());
@@ -715,9 +969,9 @@ public class JournalToolsTests
         Formatting.Task(dto, Fixtures.Today, detailed: true, showChildCount: false).Should().NotContain("subtask(s)");
     }
 
+    // A started today (POST by-date) with an empty day behind it.
     private static StubHandler EmptyJournalStub() => new StubHandler()
-        .Get("JournalEntries", Array.Empty<object>())
-        .Post("JournalEntries", Fixtures.Journal(8, "2026-10-09"), HttpStatusCode.Created)
+        .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), started: true), HttpStatusCode.Created)
         .Get("JournalEntries/8/todos", Array.Empty<object>())
         .Get("JournalEntries/8/notes", Array.Empty<object>())
         .Get("TaskItems", Array.Empty<object>());
@@ -726,7 +980,7 @@ public class JournalToolsTests
     public async Task GetJournal_AcceptsOtherDates_AndRejectsGarbage()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(2, "2026-10-08") })
+            .Get("JournalEntries/by-date/2026-10-08", Fixtures.Journal(2, "2026-10-08"))
             .Get("JournalEntries/2/todos", Array.Empty<object>())
             .Get("JournalEntries/2/notes", Array.Empty<object>())
             .Get("TaskItems", Array.Empty<object>());
@@ -740,7 +994,7 @@ public class JournalToolsTests
     public async Task SetJournalTodos_AddsWithTimezoneOffset_AndReportsEachOutcome()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("TaskItems", new[] { Fixtures.Task(1, "Planned"), Fixtures.Task(2, "Already"), Fixtures.Task(3, "Old day") })
             .Post("JournalEntries/3/todos", status: HttpStatusCode.NoContent)
             .Post("JournalEntries/3/todos", new { message = "This task is already linked to the journal entry." }, HttpStatusCode.Conflict)
@@ -759,7 +1013,7 @@ public class JournalToolsTests
     public async Task SetJournalTodos_Removes()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Get("JournalEntries/by-date/2026-10-09", Fixtures.Journal(3, "2026-10-09"))
             .Get("TaskItems", new[] { Fixtures.Task(4, "Drop me") })
             .Delete("JournalEntries/3/todos/4");
 
@@ -773,7 +1027,7 @@ public class JournalToolsTests
     public async Task SetJournalTodos_Throws_WhenEverythingFails()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("TaskItems", Array.Empty<object>());
 
         var act = () => Tools(handler).SetJournalTodos(add: [999]);
@@ -784,7 +1038,7 @@ public class JournalToolsTests
     [Fact]
     public async Task SetJournalTodos_RequiresAnArgument_AndAnExistingEntryForRemovals()
     {
-        var handler = new StubHandler().Get("JournalEntries", Array.Empty<object>());
+        var handler = new StubHandler();
         var tools = Tools(handler);
 
         await FluentActions.Awaiting(() => tools.SetJournalTodos()).Should().ThrowAsync<McpException>().WithMessage("*add*remove*");
@@ -795,7 +1049,7 @@ public class JournalToolsTests
     public async Task AddLogEntry_PostsTrimmedContentAndTaskLink()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Post("JournalEntries/3/logs", new { id = 1, content = "Did it", journalEntryId = 3, createdAt = "2026-10-09T17:00:00Z", taskItemId = 5, linkedTaskTitle = "Spec", linkedTaskDeleted = false }, HttpStatusCode.Created);
 
         var text = await Tools(handler).AddLogEntry("  Did it  ", taskId: 5);
@@ -814,7 +1068,7 @@ public class JournalToolsTests
     public async Task UpdateJournal_ReplacesSummary_KeepingTheTitle_AndAppendsNotes()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Put("JournalEntries/3", Fixtures.Journal(3, "2026-10-09", "New summary"))
             .Post("JournalEntries/3/notes", new { id = 1, content = "n", createdAt = "2026-10-09T17:00:00Z" }, HttpStatusCode.Created);
 
@@ -834,7 +1088,7 @@ public class JournalToolsTests
     private const string AppendPath = "JournalEntries/3/summary/append";
 
     private static StubHandler AppendHandler(string? existing, string appended = "saved") => new StubHandler()
-        .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", existing) })
+        .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", existing)))
         .Put("JournalEntries/3", Fixtures.Journal(3, "2026-10-09", "saved"))
         .Post(AppendPath, Fixtures.Journal(3, "2026-10-09", appended))
         .Post("JournalEntries/3/notes", new { id = 1, content = "n", createdAt = "2026-10-09T17:00:00Z" }, HttpStatusCode.Created);
@@ -849,7 +1103,7 @@ public class JournalToolsTests
         // The API combines the texts atomically; the tool neither reads the summary nor PUTs it.
         handler.BodyOf(HttpMethod.Post, AppendPath).GetProperty("text").GetString().Should().Be("Afternoon: demo.");
         handler.Requests.Should().NotContain(r => r.Method == HttpMethod.Put);
-        handler.Sent(HttpMethod.Get, "JournalEntries").Should().HaveCount(1);
+        handler.Sent(HttpMethod.Post, "JournalEntries/by-date/2026-10-09").Should().ContainSingle();
         text.Should().Be("Appended to the journal summary for 2026-10-09 (now 39 of 10000 characters).");
     }
 
@@ -867,13 +1121,13 @@ public class JournalToolsTests
     public async Task UpdateJournal_Append_WithNoEntry_CreatesItThenAppends()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", Array.Empty<object>())
-            .Post("JournalEntries", Fixtures.Journal(8, "2026-10-09"), HttpStatusCode.Created)
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(8, "2026-10-09"), started: true), HttpStatusCode.Created)
             .Post("JournalEntries/8/summary/append", Fixtures.Journal(8, "2026-10-09", "Fresh"));
 
-        await Tools(handler).UpdateJournal(summary: "Fresh", append: true);
+        var text = await Tools(handler).UpdateJournal(summary: "Fresh", append: true);
 
         handler.BodyOf(HttpMethod.Post, "JournalEntries/8/summary/append").GetProperty("text").GetString().Should().Be("Fresh");
+        text.Should().Contain("started the journal for 2026-10-09");
     }
 
     [Fact]
@@ -883,7 +1137,7 @@ public class JournalToolsTests
 
         var text = await Tools(handler).UpdateJournal(summary: "New", note: "A note", append: true);
 
-        handler.Requests.Where(r => r.Method != HttpMethod.Get).Select(r => r.Path).Should().Equal(AppendPath, "JournalEntries/3/notes");
+        handler.Requests.Where(r => r.Method != HttpMethod.Get).Select(r => r.Path).Should().Equal("JournalEntries/by-date/2026-10-09", AppendPath, "JournalEntries/3/notes");
         handler.BodyOf(HttpMethod.Post, "JournalEntries/3/notes").GetProperty("content").GetString().Should().Be("A note");
         text.Should().StartWith("Appended to the journal summary for 2026-10-09 (now 8 of 10000 characters).").And.EndWith("Note added.");
     }
@@ -893,7 +1147,7 @@ public class JournalToolsTests
     {
         const string apiText = "The combined summary would be 10002 characters (existing 5000 + new 5000); the limit is 10000.";
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", new string('a', 5000)) })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", new string('a', 5000))))
             .Post(AppendPath, new { message = apiText }, HttpStatusCode.BadRequest)
             .Post("JournalEntries/3/notes", new { id = 1, content = "n", createdAt = "2026-10-09T17:00:00Z" }, HttpStatusCode.Created);
 
@@ -909,7 +1163,7 @@ public class JournalToolsTests
     public async Task UpdateJournal_Append_RefusedWithoutANote_DoesNotMentionANote()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", "Old") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", "Old")))
             .Post(AppendPath, new { message = "Too long." }, HttpStatusCode.BadRequest);
 
         var act = () => Tools(handler).UpdateJournal(summary: "New", append: true);
@@ -921,7 +1175,7 @@ public class JournalToolsTests
     public async Task UpdateJournal_Append_Timeout_SaysToCheckWithGetJournal()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", "Old") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", "Old")))
             .Fail(HttpMethod.Post, AppendPath, new TaskCanceledException("timeout"));
 
         var act = () => Tools(handler).UpdateJournal(summary: "New", append: true);
@@ -934,7 +1188,7 @@ public class JournalToolsTests
     public async Task UpdateJournal_Append_Timeout_WithANote_SaysTheNoteWasSkipped()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", "Old") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", "Old")))
             .Fail(HttpMethod.Post, AppendPath, new TaskCanceledException("timeout"));
 
         var act = () => Tools(handler).UpdateJournal(summary: "New", note: "n", append: true);
@@ -947,7 +1201,7 @@ public class JournalToolsTests
     public async Task UpdateJournal_Append_ServerError_IsNotCalledARefusal_AndSkipsNothingItClaims()
     {
         var handler = new StubHandler()
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09", "Old") })
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09", "Old")))
             .Post(AppendPath, new { message = "boom" }, HttpStatusCode.InternalServerError);
 
         var act = () => Tools(handler).UpdateJournal(summary: "New", note: "n", append: true);
@@ -1209,7 +1463,8 @@ public class WeeklyReviewTests
         var handler = new StubHandler()
             .Get("TaskItems", new[] { task })
             .Get("Projects", new[] { Fixtures.Project(7, "Alpha", open: 1) })
-            .Get("JournalEntries", new[] { Fixtures.Journal(3, "2026-10-09") })
+            .Get("JournalEntries", Array.Empty<object>())
+            .Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09")))
             .Get("JournalEntries/3/todos", new[] { task })
             .Get("JournalEntries/3/notes", Array.Empty<object>())
             .Get("TaskItems/1/history", Array.Empty<object>());

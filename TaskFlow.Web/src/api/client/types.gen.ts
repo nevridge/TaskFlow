@@ -144,6 +144,19 @@ export type GoalResponseDto = {
 
 export type GoalStatus = 'next' | 'now' | 'parked' | 'done' | 'dropped';
 
+/**
+ * Response of POST JournalEntries/by-date/{date}.
+ */
+export type JournalDayResponseDto = {
+    entry: JournalEntryResponseDto;
+    /**
+     * True when this call created the day's entry.
+     */
+    started?: boolean;
+    movedCount?: number | string;
+    movedTaskItemIds?: Array<number | string>;
+};
+
 export type JournalEntryResponseDto = {
     id?: number | string;
     title: string;
@@ -247,6 +260,14 @@ export type PatchTaskItemDto = {
 
 export type Priority = 'low' | 'medium' | 'high';
 
+export type ProblemDetails = {
+    type?: null | string;
+    title?: null | string;
+    status?: null | number | string;
+    detail?: null | string;
+    instance?: null | string;
+};
+
 export type ProjectResponseDto = {
     id?: number | string;
     name: string;
@@ -274,6 +295,16 @@ export type ReorderGoalsDto = {
      * Every Next goal of the project exactly once, in the wanted display order.
      */
     goalIds?: Array<number | string>;
+};
+
+/**
+ * Body of POST JournalEntries/by-date/{date}.
+ */
+export type StartJournalDayDto = {
+    /**
+     * The caller's UTC offset in minutes (-720..840). Required: it decides which day is the user's today.
+     */
+    timezoneOffsetMinutes?: null | number | string;
 };
 
 export type Status = 'draft' | 'todo' | 'completed' | 'blocked' | 'inProgress';
@@ -832,6 +863,61 @@ export type PutApiV1JournalEntriesByIdResponses = {
 };
 
 export type PutApiV1JournalEntriesByIdResponse = PutApiV1JournalEntriesByIdResponses[keyof PutApiV1JournalEntriesByIdResponses];
+
+export type GetApiV1JournalEntriesByDateByDateData = {
+    body?: never;
+    path: {
+        date: string;
+    };
+    query?: {
+        /**
+         * The viewer's UTC offset in minutes (-720..840), used to turn a completion instant into a local day.
+         * Omitted means UTC.
+         */
+        timezoneOffsetMinutes?: number | string;
+    };
+    url: '/api/v1/JournalEntries/by-date/{date}';
+};
+
+export type GetApiV1JournalEntriesByDateByDateErrors = {
+    /**
+     * Not Found
+     */
+    404: ProblemDetails;
+};
+
+export type GetApiV1JournalEntriesByDateByDateError = GetApiV1JournalEntriesByDateByDateErrors[keyof GetApiV1JournalEntriesByDateByDateErrors];
+
+export type GetApiV1JournalEntriesByDateByDateResponses = {
+    /**
+     * OK
+     */
+    200: JournalEntryResponseDto;
+};
+
+export type GetApiV1JournalEntriesByDateByDateResponse = GetApiV1JournalEntriesByDateByDateResponses[keyof GetApiV1JournalEntriesByDateByDateResponses];
+
+export type PostApiV1JournalEntriesByDateByDateData = {
+    body?: null | StartJournalDayDto;
+    path: {
+        date: string;
+    };
+    query?: never;
+    url: '/api/v1/JournalEntries/by-date/{date}';
+};
+
+export type PostApiV1JournalEntriesByDateByDateResponses = {
+    /**
+     * OK
+     */
+    200: JournalDayResponseDto;
+    /**
+     * Created
+     */
+    201: JournalDayResponseDto;
+};
+
+export type PostApiV1JournalEntriesByDateByDateResponse = PostApiV1JournalEntriesByDateByDateResponses[keyof PostApiV1JournalEntriesByDateByDateResponses];
 
 export type PostApiV1JournalEntriesByIdCarryForwardData = {
     body?: null | CarryForwardRequestDto;

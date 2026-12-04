@@ -12,6 +12,70 @@ using TaskFlow.Mcp.Tools;
 
 namespace TaskFlow.Mcp.Tests;
 
+public class JournalDayClientTests
+{
+    private const string Entry = """{"id":3,"title":"Journal","date":"2026-10-09","createdAt":"2026-10-09T00:00:00Z","todoTaskItemIds":[],"logEntries":[]}""";
+
+    [Fact]
+    public async Task GetJournalDayAsync_ReturnsNull_OnlyForA404()
+    {
+        var api = Fixtures.Client(new StubHandler());
+
+        (await api.GetJournalDayAsync(Fixtures.Today, -420, CancellationToken.None)).Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.InternalServerError)]
+    public async Task GetJournalDayAsync_Propagates_ANon404Failure(HttpStatusCode status)
+    {
+        var api = Fixtures.Client(new StubHandler().On(HttpMethod.Get, "JournalEntries/by-date/2026-10-09", new { message = "x" }, status));
+
+        var act = () => api.GetJournalDayAsync(Fixtures.Today, -420, CancellationToken.None);
+
+        (await act.Should().ThrowAsync<TaskFlowApiException>()).Which.Status.Should().Be(status);
+    }
+
+    [Fact]
+    public async Task StartJournalDayAsync_PostsTheOffsetToTheDatePath()
+    {
+        var handler = new StubHandler().Post("JournalEntries/by-date/2026-10-09", Fixtures.Day(Fixtures.Journal(3, "2026-10-09"), started: true), HttpStatusCode.Created);
+
+        var day = await Fixtures.Client(handler).StartJournalDayAsync(Fixtures.Today, 840, CancellationToken.None);
+
+        handler.BodyOf(HttpMethod.Post, "JournalEntries/by-date/2026-10-09").GetProperty("timezoneOffsetMinutes").GetInt32().Should().Be(840);
+        day.Started.Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData(""","movedTaskItemIds":null""")]
+    public async Task JournalDayDto_ReadsAMissingOrNullMovedList_AsEmpty(string movedJson)
+    {
+        var json = $$"""{"entry":{{Entry}},"started":false,"movedCount":0{{movedJson}}}""";
+        var handler = new StubHandler().Post("JournalEntries/by-date/2026-10-09", json);
+
+        var day = await Fixtures.Client(handler).StartJournalDayAsync(Fixtures.Today, -420, CancellationToken.None);
+
+        day.Moved.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task JournalReads_SendTheOffset_LikeTheWriteCalls()
+    {
+        var handler = new StubHandler()
+            .Get("JournalEntries", Array.Empty<object>())
+            .Get("JournalEntries/3/todos", Array.Empty<object>());
+        var api = Fixtures.Client(handler);
+
+        await api.GetJournalEntriesAsync(-300, CancellationToken.None);
+        await api.GetJournalTodosAsync(3, -300, CancellationToken.None);
+
+        handler.Sent(HttpMethod.Get, "JournalEntries").Single().Query.Should().Be("?timezoneOffsetMinutes=-300");
+        handler.Sent(HttpMethod.Get, "JournalEntries/3/todos").Single().Query.Should().Be("?timezoneOffsetMinutes=-300");
+    }
+}
+
 public class ApiClientErrorTests
 {
     [Fact]
@@ -852,6 +916,53 @@ public class ToolSurfaceTests
         byName["delete_area"].Destructive.Should().BeTrue();
         byName["delete_area"].Idempotent.Should().BeFalse();
         byName["save_area"].Idempotent.Should().BeTrue();
+    }
+
+    [Fact]
+    public void GetJournal_NoLongerClaimsToBeSafe_AndSaysItCanStartTodayAndMoveTasks()
+    {
+        string Description(string name) => Tools().Single(t => t.Attribute.Name == name).Method.GetCustomAttribute<DescriptionAttribute>()!.Description;
+
+        Description("get_journal").Should().NotContain("is safe").And.NotContain("Creates the day's journal entry if it does not exist yet")
+            .And.Contain("moves unfinished tasks from earlier days").And.Contain("only reads and creates nothing").And.Contain("which tasks moved");
+        foreach (var name in new[] { "add_log_entry", "update_journal", "set_journal_todos" })
+        {
+            Description(name).Should().Contain("moves unfinished tasks from earlier days", name);
+        }
+
+        Description("set_journal_todos").Should().Contain("refuses before any change").And.Contain("Removing tasks from a past day is still allowed")
+            .And.NotContain("the API rejects planning onto a past day");
+    }
+
+    [Fact]
+    public void GetJournal_Attributes_AreNotReadOnly_NotNonDestructive_AndNotIdempotent()
+    {
+        // Starting today moves existing tasks, so the defaults for Destructive and Idempotent are the honest values.
+        var attribute = Tools().Single(t => t.Attribute.Name == "get_journal").Attribute;
+
+        attribute.ReadOnly.Should().BeFalse();
+        attribute.Destructive.Should().BeTrue("Destructive stays at its default; Destructive = false would claim additive-only updates");
+        attribute.Idempotent.Should().BeFalse();
+    }
+
+    [Fact]
+    public void OtherJournalTools_StayWithoutReadOnly()
+    {
+        var byName = Tools().ToDictionary(t => t.Attribute.Name!, t => t.Attribute);
+
+        foreach (var name in new[] { "set_journal_todos", "add_log_entry", "update_journal" })
+        {
+            byName[name].ReadOnly.Should().BeFalse(name);
+        }
+    }
+
+    [Fact]
+    public void GetJournal_Description_LeadsWithTheSideEffect()
+    {
+        var description = Tools().Single(t => t.Attribute.Name == "get_journal").Method.GetCustomAttribute<DescriptionAttribute>()!.Description;
+
+        var firstSentence = description[..description.IndexOf(". ", StringComparison.Ordinal)];
+        firstSentence.Should().Contain("starts the day").And.Contain("moves unfinished tasks");
     }
 
     [Fact]

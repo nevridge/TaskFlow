@@ -1095,11 +1095,46 @@ public class JournalEntryRepositoryTests
         await Assert.ThrowsAsync<DbUpdateException>(() => new JournalEntryRepository(context).AddTodoAsync(entryId, taskId));
     }
 
-    private sealed class ThrowOnSaveInterceptor : SaveChangesInterceptor
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CarryForwardIncompleteTasksAsync_OnSaveFailure_PropagatesUnlessConcurrency(bool concurrency)
+    {
+        var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+        await using var _ = connection;
+        var today = new DateOnly(2026, 10, 13);
+        int targetId;
+        await using (var seed = new TaskDbContext(new DbContextOptionsBuilder<TaskDbContext>().UseSqlite(connection).Options))
+        {
+            seed.Database.EnsureCreated();
+            await SeedLinkedTaskAsync(seed, today.AddDays(-1));
+            targetId = (await new JournalEntryRepository(seed).AddAsync(new JournalEntry { Title = "Today", Date = today })).Id;
+        }
+
+        var options = new DbContextOptionsBuilder<TaskDbContext>().UseSqlite(connection)
+            .AddInterceptors(new ThrowOnSaveInterceptor(concurrency)).Options;
+        await using var context = new TaskDbContext(options);
+        var repo = new JournalEntryRepository(context);
+
+        if (concurrency)
+        {
+            Assert.Empty(await repo.CarryForwardIncompleteTasksAsync(targetId, today));
+        }
+        else
+        {
+            // A non-constraint failure is a real error, not an "empty move".
+            await Assert.ThrowsAsync<DbUpdateException>(() => repo.CarryForwardIncompleteTasksAsync(targetId, today));
+        }
+    }
+
+    private sealed class ThrowOnSaveInterceptor(bool concurrency = false) : SaveChangesInterceptor
     {
         public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
-            throw new DbUpdateException("disk I/O error", new InvalidOperationException("not a constraint"));
+            throw (concurrency
+                ? new DbUpdateConcurrencyException("row changed")
+                : new DbUpdateException("disk I/O error", new InvalidOperationException("not a constraint")));
     }
 
     private sealed class InsertJoinRowInterceptor(int entryId, int taskId) : SaveChangesInterceptor

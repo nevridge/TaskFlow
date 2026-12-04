@@ -49,22 +49,25 @@ internal static class ToolGuard
         {
             throw;
         }
-        catch (TaskFlowApiException ex)
+        catch (Exception ex) when (FailureMessage(api, ct, ex) is { } message)
         {
-            throw new McpException(WithGuidance(ex), ex);
-        }
-        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
-        {
-            throw new McpException($"The TaskFlow API at {api.BaseUrl} did not respond in time.", ex);
-        }
-        catch (HttpRequestException ex)
-        {
-            throw new McpException(
-                $"Cannot reach the TaskFlow API at {api.BaseUrl}. Start it with `docker compose up -d` in the TaskFlow repo, "
-                + "or set TASKFLOW_API_URL if it runs elsewhere.",
-                ex);
+            throw new McpException(message, ex);
         }
     }
+
+    /// <summary>
+    /// The model-facing text for an API failure (a refusal, a timeout or an unreachable API), or null for any other
+    /// exception. Shared so a caller that adds to the message words the failure the same way <see cref="RunAsync"/> does.
+    /// </summary>
+    public static string? FailureMessage(TaskFlowApiClient api, CancellationToken ct, Exception ex) => ex switch
+    {
+        TaskFlowApiException apiEx => WithGuidance(apiEx),
+        TaskCanceledException when !ct.IsCancellationRequested => $"The TaskFlow API at {api.BaseUrl} did not respond in time.",
+        HttpRequestException =>
+            $"Cannot reach the TaskFlow API at {api.BaseUrl}. Start it with `docker compose up -d` in the TaskFlow repo, "
+            + "or set TASKFLOW_API_URL if it runs elsewhere.",
+        _ => null,
+    };
 
     /// <summary>
     /// Runs one write request (task PATCH or create, goal create or update, summary append). The API checks every rule

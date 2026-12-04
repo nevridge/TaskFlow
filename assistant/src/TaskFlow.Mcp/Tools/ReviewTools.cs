@@ -20,7 +20,7 @@ public sealed class ReviewTools(TaskFlowApiClient api, TimeProvider time)
         CancellationToken ct = default) =>
         ToolGuard.RunAsync(api, ct, async () =>
         {
-            var today = InputParsing.Today(time);
+            var (today, offset) = InputParsing.LocalNow(time);
             var end = InputParsing.ParseDateOrToday(to, today, "to");
             var start = string.IsNullOrWhiteSpace(from) ? end.AddDays(-6) : InputParsing.ParseDate(from, today, "from");
             if (start > end)
@@ -30,7 +30,7 @@ public sealed class ReviewTools(TaskFlowApiClient api, TimeProvider time)
 
             var tasks = await api.GetTasksAsync(ct);
             var projects = await api.GetProjectsAsync(ct);
-            var journal = await api.GetJournalEntriesAsync(ct);
+            var journal = await api.GetJournalEntriesAsync(offset, ct);
 
             var lookups = tasks.OrderByDescending(t => t.Id).Take(HistoryLookup.MaxHistoryLookups).ToList();
             var histories = await HistoryLookup.LoadHistoriesAsync(api, lookups, ct);

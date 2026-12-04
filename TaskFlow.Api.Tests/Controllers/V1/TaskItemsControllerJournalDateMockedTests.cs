@@ -8,6 +8,7 @@ using TaskFlow.Api.DTOs;
 using TaskFlow.Api.Helpers;
 using TaskFlow.Api.Models;
 using TaskFlow.Api.Repositories;
+using TaskFlow.Api.Services;
 using TaskFlow.Api.Validators;
 using TaskFlow.Contracts;
 
@@ -57,7 +58,7 @@ public class TaskItemsControllerJournalDateMockedTests
         passPatch.Setup(v => v.ValidateAsync(It.IsAny<PatchTaskItemDto>(), default)).ReturnsAsync(new ValidationResult());
         _controller = new TaskItemsController(
             _repo.Object, _validator.Object, _journalRepo.Object, _projectRepo.Object,
-            new Mock<IValidator<CreateTaskItemDto>>().Object, passDto.Object, passPatch.Object);
+            new Mock<IValidator<CreateTaskItemDto>>().Object, passDto.Object, passPatch.Object, new JournalDayService(_journalRepo.Object));
     }
 
     private TaskItem Seed(Status status = Status.Todo)
@@ -383,7 +384,7 @@ public class TaskItemsControllerJournalDateMockedTests
         Seed();
         var controller = new TaskItemsController(
             _repo.Object, _validator.Object, _journalRepo.Object, _projectRepo.Object,
-            new CreateTaskItemDtoValidator(), new UpdateTaskItemDtoValidator(), new PatchTaskItemDtoValidator());
+            new CreateTaskItemDtoValidator(), new UpdateTaskItemDtoValidator(), new PatchTaskItemDtoValidator(), new JournalDayService(_journalRepo.Object));
 
         var put = await controller.Update(1, Put(Today.AddDays(1), offset));
         var patch = await controller.Patch(1, new PatchTaskItemDto { JournalDate = Today.AddDays(1), TimezoneOffsetMinutes = offset });
